@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/android-webapp.yml"
       - "icon.png"
+      - "index.html"
 
 permissions:
   contents: read
@@ -63,12 +64,14 @@ jobs:
           cat > build.gradle <<'EOF2'
           plugins {
               id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '2.0.21' apply false
           }
           EOF2
 
           cat > app/build.gradle <<'EOF2'
           plugins {
               id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
           }
 
           android {
@@ -79,9 +82,22 @@ jobs:
                   applicationId "pk.movies.viewer.web"
                   minSdk 23
                   targetSdk 28
-                  versionCode 3
-                  versionName "1.2"
+                  versionCode 4
+                  versionName "1.3"
               }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = '17'
+              }
+          }
+
+          dependencies {
+              implementation 'androidx.media3:media3-exoplayer:1.5.1'
+              implementation 'androidx.media3:media3-ui:1.5.1'
           }
           EOF2
 
@@ -113,6 +129,10 @@ jobs:
                   android:theme="@style/AppTheme"
                   android:hardwareAccelerated="true">
                   <activity
+                      android:name=".PixelDrainPlayerActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden"
+                      android:exported="false" />
+                  <activity
                       android:name=".MainActivity"
                       android:configChanges="orientation|screenSize|keyboardHidden"
                       android:exported="true">
@@ -131,11 +151,14 @@ jobs:
           import android.app.Activity;
           import android.app.AlertDialog;
           import android.content.pm.ActivityInfo;
+          import android.content.Intent;
+          import android.net.Uri;
           import android.graphics.Color;
           import android.os.Bundle;
           import android.view.View;
           import android.view.Window;
           import android.view.WindowManager;
+          import android.webkit.JavascriptInterface;
           import android.webkit.WebChromeClient;
           import android.webkit.WebSettings;
           import android.webkit.WebView;
@@ -148,6 +171,28 @@ jobs:
               private View fullscreenView;
               private WebChromeClient.CustomViewCallback fullscreenCallback;
               private int previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+
+              public final class PixelDrainBridge {
+                  @JavascriptInterface
+                  public void playPixelDrain(String url, String title, String playbackId) {
+                      runOnUiThread(() -> {
+                          try {
+                              Uri uri = Uri.parse(url);
+                              String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+                              String path = uri.getPath() == null ? "" : uri.getPath();
+                              boolean allowedHost = host.equals("pixeldrain.dev") || host.equals("pixeldrain.com") || host.equals("pixeldrain.net");
+                              if (!allowedHost || !path.matches("/api/file/[A-Za-z0-9_-]+")) return;
+                              Intent intent = new Intent(MainActivity.this, PixelDrainPlayerActivity.class);
+                              intent.putExtra("url", uri.toString());
+                              intent.putExtra("title", title == null ? "PK MOVIES" : title);
+                              intent.putExtra("playback_id", playbackId == null ? "" : playbackId);
+                              startActivity(intent);
+                          } catch (Exception e) {
+                              android.util.Log.e("PKMovies", "Could not open native PixelDrain player", e);
+                          }
+                      });
+                  }
+              }
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -168,6 +213,7 @@ jobs:
                   s.setMediaPlaybackRequiresUserGesture(false);
                   s.setSupportZoom(false);
                   s.setBuiltInZoomControls(false);
+                  webView.addJavascriptInterface(new PixelDrainBridge(), "PKMoviesNative");
 
                   webView.setWebViewClient(new WebViewClient());
                   webView.setWebChromeClient(new WebChromeClient() {
@@ -260,6 +306,499 @@ jobs:
                   }
                   super.onDestroy();
               }
+          }
+          EOF2
+
+      - name: Create Native PixelDrain Player
+        shell: bash
+        run: |
+          cat > app/src/main/java/com/pkmovies/webapp/Html5Player.kt <<'EOF2'
+          package com.pkmovies.webapp
+          
+          import org.json.JSONObject
+          
+          /**
+           * Self-contained HTML5 player page used for MP4 / WebM / API style direct links.
+           *
+           * NOTE: this is a Kotlin raw string. Do not use the dollar sign anywhere in the
+           * HTML/CSS/JS below (only the two intentional template values near the top of the script).
+           */
+          object Html5Player {
+          
+              fun page(url: String, title: String): String {
+                  val src = JSONObject.quote(url)
+                  val ttl = JSONObject.quote(title)
+                  return """<!doctype html>
+          <html><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+          <style>
+          :root{--acc:#7c5cff;--acc2:#5b3fe0;--line:rgba(255,255,255,.18)}
+          *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none}
+          html,body{margin:0;width:100%;height:100%;background:#000;color:#fff;font-family:system-ui,-apple-system,Roboto,Arial,sans-serif;overflow:hidden}
+          #stage{position:relative;width:100%;height:100%;background:#000;touch-action:none;overflow:hidden}
+          video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+          .ui{position:absolute;inset:0;transition:opacity .18s ease;pointer-events:none}
+          .ui.off{opacity:0}
+          .ui.off *{pointer-events:none!important}
+          button{font-family:inherit}
+          .ib{border:0;background:transparent;color:#fff;padding:0;display:inline-flex;align-items:center;justify-content:center;pointer-events:auto;cursor:pointer}
+          .top{position:absolute;left:0;right:0;top:0;padding:max(10px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) 26px max(14px,env(safe-area-inset-left));background:linear-gradient(rgba(0,0,0,.72),transparent)}
+          #title{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:.1px}
+          
+          .bottom{position:absolute;left:0;right:0;bottom:0;padding:34px max(14px,env(safe-area-inset-right)) max(10px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));background:linear-gradient(transparent,rgba(0,0,0,.85))}
+          .bar{position:relative;height:30px;display:flex;align-items:center;touch-action:none;pointer-events:auto;cursor:pointer}
+          .trk{position:absolute;left:0;right:0;height:4px;border-radius:2px;background:rgba(255,255,255,.24);transition:height .12s}
+          .bar.drag .trk{height:6px}
+          .buf,.pl{position:absolute;left:0;top:0;bottom:0;border-radius:2px;width:0}
+          .buf{background:rgba(255,255,255,.34)}
+          .pl{background:linear-gradient(90deg,var(--acc2),var(--acc))}
+          .th{position:absolute;top:50%;left:0;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:#fff;box-shadow:0 1px 6px rgba(0,0,0,.6);transition:transform .12s}
+          .bar.drag .th{transform:scale(1.35)}
+          .tip{position:absolute;bottom:30px;transform:translateX(-50%);padding:4px 9px;border-radius:8px;background:rgba(10,10,18,.92);border:1px solid var(--line);font-size:12px;font-variant-numeric:tabular-nums;display:none;pointer-events:none}
+          .row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:2px}
+          .time{font-size:12px;font-variant-numeric:tabular-nums;opacity:.95;white-space:nowrap;flex:1 0 100%;margin-bottom:2px}
+          .sp{display:none}
+          .chip{height:34px;padding:0 10px;border-radius:16px;border:1px solid var(--line);background:rgba(10,10,18,.55);color:#fff;font-size:12px;font-weight:700;pointer-events:auto;cursor:pointer;white-space:nowrap}
+          .chip:active{background:rgba(124,92,255,.5)}
+          .fs{width:40px;height:36px;margin-left:auto;border-radius:12px;background:rgba(124,92,255,.24)}
+          .fs svg{width:26px;height:26px}
+          .menu{position:absolute;right:max(14px,env(safe-area-inset-right));bottom:86px;background:rgba(14,14,22,.97);border:1px solid var(--line);border-radius:14px;padding:5px;display:none;flex-direction:row;gap:2px;pointer-events:auto;z-index:4}
+          .menu.on{display:flex}
+          .mi{padding:9px 10px;border:0;border-radius:9px;background:none;color:#fff;font-size:13px;font-weight:600;text-align:left}
+          .mi.sel{background:rgba(124,92,255,.4)}
+          .toast{position:absolute;top:max(54px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);padding:8px 16px;border-radius:20px;background:rgba(0,0,0,.66);font-size:13px;font-weight:700;opacity:0;transition:opacity .15s;pointer-events:none;white-space:nowrap}
+          .spin{position:absolute;left:50%;top:50%;width:48px;height:48px;margin:-24px 0 0 -24px;border-radius:50%;border:3px solid rgba(255,255,255,.2);border-top-color:#fff;animation:sp .8s linear infinite;display:none;pointer-events:none}
+          @keyframes sp{to{transform:rotate(360deg)}}
+          .err{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(5,5,9,.94);text-align:center;padding:20px;z-index:6}
+          .err p{margin:0;font-size:14px;line-height:1.5;opacity:.9;max-width:300px}
+          .err .row{gap:10px;margin:0}
+          .btn{height:40px;padding:0 18px;border-radius:12px;border:1px solid var(--line);background:rgba(255,255,255,.08);color:#fff;font-size:13px;font-weight:700}
+          .btn.pri{background:linear-gradient(90deg,var(--acc2),var(--acc));border:0}
+          #unlock{position:absolute;left:max(16px,env(safe-area-inset-left));top:50%;transform:translateY(-50%);display:none;z-index:5}
+          </style></head><body>
+          <div id="stage">
+            <video id="v" playsinline webkit-playsinline preload="auto"></video>
+            
+            <div class="spin" id="spin"></div>
+            <div class="toast" id="toast"></div>
+            <div class="ui" id="ui">
+              <div class="top"><div id="title"></div></div>
+              <div class="bottom">
+                <div class="bar ctl" id="bar">
+                  <div class="trk"><div class="buf" id="buf"></div><div class="pl" id="pl"></div></div>
+                  <div class="th" id="th"></div>
+                  <div class="tip" id="tip"></div>
+                </div>
+                <div class="row">
+                  <span class="time"><span id="cur">00:00</span> / <span id="dur">--:--</span></span>
+                  <button class="chip ctl" id="quality">Quality</button>
+                  <button class="chip ctl" id="play">Pause</button>
+                  <button class="chip ctl" id="speed">1&times;</button>
+                  <button class="chip ctl" id="fit">Fit</button>
+                  <button class="chip ctl" id="lock">Lock</button>
+                  <button class="ib fs ctl" id="fs" aria-label="Rotate / full screen"></button>
+                </div>
+              </div>
+              <div class="menu ctl" id="menu"></div>
+            </div>
+            <button class="chip ctl" id="unlock">Tap to unlock</button>
+            <div class="err" id="err">
+              <p id="errmsg">Unable to play this video</p>
+              <div class="row"><button class="btn pri ctl" id="retry">Retry</button><button class="btn ctl" id="native">Try native player</button></div>
+            </div>
+          </div>
+          <script>
+          (function(){
+          var SRC=$src, TITLE=$ttl;
+          var g=function(i){return document.getElementById(i)};
+          var v=g('v'),stage=g('stage'),ui=g('ui'),menu=g('menu'),errBox=g('err'),spin=g('spin');
+          var B=window.AndroidBridge||null;
+          var IC={
+           fs:'<svg viewBox="0 0 24 24" fill="#fff"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>',
+           fsx:'<svg viewBox="0 0 24 24" fill="#fff"><path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/></svg>',
+          
+          };
+          var locked=false,dragging=false,uiOn=true,hideT=null,userPaused=false,fitI=0,lpT=null,lpOn=false,prevRate=1;
+          var speedList=[0.5,0.75,1,1.25,1.5,2],fits=['contain','cover','fill'],fitLabels=['Fit','Fill','Stretch'];
+          
+          g('fs').innerHTML=IC.fs;
+          g('title').textContent=TITLE;
+          
+          function pad(n){return n<10?'0'+n:''+n}
+          function fmt(t){if(!isFinite(t)||t<0)t=0;t=Math.floor(t);var h=Math.floor(t/3600),m=Math.floor(t%3600/60),s=t%60;return (h?h+':'+pad(m):''+m)+':'+pad(s)}
+          function toast(m){var e=g('toast');e.textContent=m;e.style.opacity=1;clearTimeout(e._t);e._t=setTimeout(function(){e.style.opacity=0},900)}
+          function syncPlay(){g('play').textContent=v.paused?'Play':'Pause'}
+          
+          function armHide(){clearTimeout(hideT);if(!v.paused&&!dragging&&!menu.classList.contains('on'))hideT=setTimeout(hideUI,3400)}
+          function showUI(){if(locked){flashUnlock();return}uiOn=true;ui.classList.remove('off');armHide()}
+          function hideUI(){uiOn=false;ui.classList.add('off');menu.classList.remove('on')}
+          function toggleUI(){if(locked){flashUnlock();return}if(uiOn)hideUI();else showUI()}
+          function flashUnlock(){var u=g('unlock');u.style.display='block';clearTimeout(u._t);u._t=setTimeout(function(){u.style.display='none'},2500)}
+          
+          function togglePlay(){
+            if(v.ended){v.currentTime=0}
+            if(v.paused){userPaused=false;v.play().catch(function(){})}
+            else{userPaused=true;v.pause()}
+            armHide();
+          }
+          function seekBy(dt){
+            var d=isFinite(v.duration)?v.duration:1e12;
+            v.currentTime=Math.max(0,Math.min(d,v.currentTime+dt));
+            if(uiOn)armHide();
+          }
+          
+          /* progress bar */
+          function setBar(p){p=Math.max(0,Math.min(1,p));g('pl').style.width=(p*100)+'%';g('th').style.left=(p*100)+'%'}
+          function tick(){
+            if(dragging)return;
+            var d=v.duration;
+            if(isFinite(d)&&d>0)setBar(v.currentTime/d);
+            g('cur').textContent=fmt(v.currentTime);
+            g('dur').textContent=isFinite(d)?fmt(d):'LIVE';
+            try{
+              var b=v.buffered,e=0;
+              for(var i=0;i<b.length;i++){if(b.start(i)<=v.currentTime+0.5&&b.end(i)>e)e=b.end(i)}
+              g('buf').style.width=((isFinite(d)&&d>0)?(e/d*100):0)+'%';
+            }catch(x){}
+          }
+          setInterval(tick,250);
+          
+          var bar=g('bar');
+          function frac(e){var r=bar.getBoundingClientRect();return Math.max(0,Math.min(1,(e.clientX-r.left)/r.width))}
+          function preview(f){
+            setBar(f);
+            var t=f*v.duration;
+            g('cur').textContent=fmt(t);
+            var tip=g('tip');tip.style.display='block';tip.textContent=fmt(t);tip.style.left=(f*100)+'%';
+          }
+          bar.addEventListener('pointerdown',function(e){
+            if(!(v.duration>0))return;
+            dragging=true;bar.classList.add('drag');
+            try{bar.setPointerCapture(e.pointerId)}catch(x){}
+            clearTimeout(hideT);preview(frac(e));
+          });
+          bar.addEventListener('pointermove',function(e){if(dragging)preview(frac(e))});
+          bar.addEventListener('pointerup',function(e){
+            if(!dragging)return;
+            dragging=false;bar.classList.remove('drag');
+            v.currentTime=frac(e)*v.duration;
+            g('tip').style.display='none';armHide();
+          });
+          bar.addEventListener('pointercancel',function(){dragging=false;bar.classList.remove('drag');g('tip').style.display='none'});
+          
+          /* chips */
+          function openSpeedMenu(){
+            if(menu.classList.contains('on')){menu.classList.remove('on');armHide();return}
+            menu.innerHTML='';
+            speedList.forEach(function(s){
+              var b=document.createElement('button');
+              b.className='mi'+(Math.abs(v.playbackRate-s)<0.01?' sel':'');
+              b.textContent=s+'\u00d7';
+              b.onclick=function(){v.playbackRate=s;g('speed').textContent=s+'\u00d7';menu.classList.remove('on');toast(s+'\u00d7 speed');armHide()};
+              menu.appendChild(b);
+            });
+            menu.classList.add('on');clearTimeout(hideT);
+          }
+          g('speed').onclick=openSpeedMenu;
+          g('fit').onclick=function(){fitI=(fitI+1)%3;v.style.objectFit=fits[fitI];g('fit').textContent=fitLabels[fitI];toast(fitLabels[fitI]);armHide()};
+          g('lock').onclick=function(){locked=true;hideUI();flashUnlock()};
+          g('unlock').onclick=function(){locked=false;g('unlock').style.display='none';showUI()};
+          g('quality').onclick=function(){toast('اس لنک پر سرور کی فراہم کردہ کوالٹی دستیاب ہے');armHide()};
+          g('play').onclick=togglePlay;
+          g('fs').onclick=function(){
+            if(B){B.toggleFullscreen(v.videoHeight>v.videoWidth)}
+            else{if(!document.fullscreenElement&&stage.requestFullscreen)stage.requestFullscreen();else if(document.exitFullscreen)document.exitFullscreen()}
+            armHide();
+          };
+          window.__setFs=function(b){g('fs').innerHTML=b?IC.fsx:IC.fs};
+          window.__setTitle=function(t){if(t)g('title').textContent=t};
+          
+          /* gestures: tap = toggle controls, double tap = seek / play, long press = 2x */
+          var dX=0,dY=0,lastT=0,lastX=0,oneT=null,moved=false;
+          function onCtl(e){return e.target&&e.target.closest&&e.target.closest('.ctl')}
+          stage.addEventListener('contextmenu',function(e){e.preventDefault()});
+          stage.addEventListener('pointerdown',function(e){
+            if(onCtl(e))return;
+            dX=e.clientX;dY=e.clientY;moved=false;lpOn=false;clearTimeout(lpT);
+            lpT=setTimeout(function(){if(locked||v.paused)return;lpOn=true;prevRate=v.playbackRate;v.playbackRate=2;toast('2\u00d7 speed')},480);
+          });
+          stage.addEventListener('pointermove',function(e){
+            if(onCtl(e))return;
+            if(Math.abs(e.clientX-dX)>14||Math.abs(e.clientY-dY)>14){moved=true;clearTimeout(lpT)}
+          });
+          stage.addEventListener('pointerup',function(e){
+            if(onCtl(e))return;
+            clearTimeout(lpT);
+            if(lpOn){v.playbackRate=prevRate;lpOn=false;return}
+            if(moved)return;
+            var now=Date.now();
+            if(now-lastT<300&&Math.abs(e.clientX-lastX)<90){
+              clearTimeout(oneT);lastT=0;
+              if(locked)return;
+              var w=stage.clientWidth,x=e.clientX;
+              if(x<w/3)seekBy(-10);else if(x>w*2/3)seekBy(10);else togglePlay();
+            }else{
+              lastT=now;lastX=e.clientX;
+              oneT=setTimeout(toggleUI,300);
+            }
+          });
+          stage.addEventListener('pointercancel',function(){clearTimeout(lpT);if(lpOn){v.playbackRate=prevRate;lpOn=false}});
+          
+          /* video events */
+          v.addEventListener('play',function(){syncPlay();armHide()});
+          v.addEventListener('pause',function(){syncPlay();if(!locked){uiOn=true;ui.classList.remove('off')}});
+          v.addEventListener('ended',function(){syncPlay();showUI()});
+          v.addEventListener('waiting',function(){spin.style.display='block'});
+          ['playing','canplay','seeked'].forEach(function(n){v.addEventListener(n,function(){spin.style.display='none'})});
+          v.addEventListener('loadedmetadata',function(){tick();v.play().catch(function(){})});
+          v.addEventListener('error',function(){
+            if(!v.getAttribute('src'))return;
+            var c=v.error?v.error.code:0;
+            var m={1:'Playback was stopped.',2:'A network error interrupted loading.',3:'This video could not be decoded.',4:'This link or format is not supported by the web player.'}[c]||'Unable to play this video.';
+            g('errmsg').textContent=m;errBox.style.display='flex';spin.style.display='none';
+          });
+          g('retry').onclick=function(){errBox.style.display='none';v.src=SRC;v.load();v.play().catch(function(){})};
+          g('native').onclick=function(){if(B)B.openNative();else g('retry').onclick()};
+          
+          /* Rotation / re-parenting can pause WebView video: resume if the user did not pause it. */
+          window.addEventListener('resize',function(){
+            if(!userPaused&&v.paused&&!v.ended&&v.readyState>=2)v.play().catch(function(){});
+            tick();
+          });
+          
+          v.src=SRC;
+          syncPlay();showUI();tick();
+          })();
+          </script>
+          </body></html>"""
+              }
+          }
+          EOF2
+
+          cat > app/src/main/java/com/pkmovies/webapp/PixelDrainPlayerActivity.kt <<'EOF2'
+          package com.pkmovies.webapp
+          
+          import android.app.Activity
+          import android.content.pm.ActivityInfo
+          import android.graphics.Color
+          import android.os.Bundle
+          import android.view.View
+          import android.view.WindowManager
+          import android.webkit.JavascriptInterface
+          import android.webkit.WebChromeClient
+          import android.webkit.WebSettings
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.FrameLayout
+          import android.widget.Toast
+          import androidx.media3.common.MediaItem
+          import androidx.media3.common.PlaybackException
+          import androidx.media3.common.Player
+          import androidx.media3.common.util.UnstableApi
+          import androidx.media3.datasource.DefaultHttpDataSource
+          import androidx.media3.datasource.HttpDataSource
+          import androidx.media3.exoplayer.ExoPlayer
+          import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+          import androidx.media3.ui.AspectRatioFrameLayout
+          import androidx.media3.ui.PlayerView
+          
+          @UnstableApi
+          class PixelDrainPlayerActivity : Activity() {
+              private lateinit var webView: WebView
+              private lateinit var playerView: PlayerView
+              private lateinit var root: FrameLayout
+              private var player: ExoPlayer? = null
+              private var mediaUrl: String = ""
+              private var mediaTitle: String = "PK MOVIES"
+              private var isFullscreen = false
+              private var previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+          
+              private inner class AndroidBridge {
+                  @JavascriptInterface
+                  fun toggleFullscreen(portraitVideo: Boolean) {
+                      runOnUiThread { toggleFullscreenMode(portraitVideo) }
+                  }
+          
+                  @JavascriptInterface
+                  fun openNative() {
+                      runOnUiThread { playMedia3Video() }
+                  }
+              }
+          
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  mediaUrl = intent.getStringExtra("url") ?: ""
+                  mediaTitle = intent.getStringExtra("title") ?: "PK MOVIES"
+                  if (!isAllowedPixelDrainUrl(mediaUrl)) {
+                      finish()
+                      return
+                  }
+                  previousOrientation = requestedOrientation
+                  window.statusBarColor = Color.BLACK
+                  window.navigationBarColor = Color.BLACK
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+          
+                  root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); keepScreenOn = true }
+                  webView = WebView(this).apply {
+                      setBackgroundColor(Color.BLACK)
+                      settings.javaScriptEnabled = true
+                      settings.domStorageEnabled = true
+                      settings.mediaPlaybackRequiresUserGesture = false
+                      settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                      webViewClient = WebViewClient()
+                      webChromeClient = WebChromeClient()
+                      addJavascriptInterface(AndroidBridge(), "AndroidBridge")
+                  }
+                  playerView = PlayerView(this).apply {
+                      visibility = View.GONE
+                      useController = true
+                      setControllerAutoShow(true)
+                      setControllerHideOnTouch(true)
+                      setControllerShowTimeoutMs(4500)
+                      setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                      setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT)
+                  }
+                  root.addView(webView, FrameLayout.LayoutParams(-1, -1))
+                  root.addView(playerView, FrameLayout.LayoutParams(-1, -1))
+                  setContentView(root)
+          
+                  // PixelDrain's URL is deliberately used as the WebView base URL, matching
+                  // the working standalone StreamVault player implementation.
+                  webView.loadDataWithBaseURL(
+                      mediaUrl,
+                      Html5Player.page(mediaUrl, mediaTitle),
+                      "text/html",
+                      "UTF-8",
+                      null
+                  )
+              }
+          
+              private fun isAllowedPixelDrainUrl(url: String): Boolean {
+                  return try {
+                      val uri = android.net.Uri.parse(url)
+                      val host = uri.host?.lowercase().orEmpty()
+                      val path = uri.path.orEmpty()
+                      uri.scheme == "https" &&
+                          host in setOf("pixeldrain.dev", "pixeldrain.com", "pixeldrain.net") &&
+                          Regex("/api/file/[A-Za-z0-9_-]+").matches(path)
+                  } catch (_: Exception) {
+                      false
+                  }
+              }
+          
+              private fun toggleFullscreenMode(portraitVideo: Boolean) {
+                  if (!isFullscreen) {
+                      previousOrientation = requestedOrientation
+                      requestedOrientation = if (portraitVideo) {
+                          ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                      } else {
+                          ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                      }
+                      window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                      window.decorView.systemUiVisibility = (
+                          View.SYSTEM_UI_FLAG_FULLSCREEN or
+                              View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                              View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                              View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                              View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                              View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                          )
+                      isFullscreen = true
+                  } else {
+                      exitFullscreen()
+                  }
+                  webView.evaluateJavascript("window.__setFs&&window.__setFs($isFullscreen)", null)
+              }
+          
+              private fun exitFullscreen() {
+                  isFullscreen = false
+                  window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                  window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+                  requestedOrientation = previousOrientation
+                  if (::webView.isInitialized) {
+                      webView.evaluateJavascript("window.__setFs&&window.__setFs(false)", null)
+                  }
+              }
+          
+              private fun playMedia3Video() {
+                  if (playerView.visibility == View.VISIBLE) return
+                  webView.evaluateJavascript("(function(){var v=document.querySelector('video');if(v)v.pause()})()", null)
+                  webView.visibility = View.GONE
+                  playerView.visibility = View.VISIBLE
+                  try {
+                      val httpFactory = DefaultHttpDataSource.Factory()
+                          .setAllowCrossProtocolRedirects(true)
+                          .setConnectTimeoutMs(20000)
+                          .setReadTimeoutMs(30000)
+                      val sourceFactory = DefaultMediaSourceFactory(this).setDataSourceFactory(httpFactory)
+                      player = ExoPlayer.Builder(this).setMediaSourceFactory(sourceFactory).build().also { exo ->
+                          playerView.player = exo
+                          exo.addListener(object : Player.Listener {
+                              override fun onPlayerError(error: PlaybackException) {
+                                  val code = findHttpStatus(error)
+                                  val message = when (code) {
+                                      403 -> "PixelDrain نے رسائی روک دی (HTTP 403)؛ hotlink، captcha یا limit کی پابندی ہو سکتی ہے۔"
+                                      404 -> "PixelDrain فائل نہیں ملی (HTTP 404)۔"
+                                      else -> "Native Player: ${error.errorCodeName}"
+                                  }
+                                  Toast.makeText(this@PixelDrainPlayerActivity, message, Toast.LENGTH_LONG).show()
+                              }
+                          })
+                          exo.setMediaItem(MediaItem.fromUri(mediaUrl))
+                          exo.prepare()
+                          exo.playWhenReady = true
+                      }
+                  } catch (e: Exception) {
+                      Toast.makeText(this, "Native Player: ${e.message}", Toast.LENGTH_LONG).show()
+                  }
+              }
+          
+              private fun findHttpStatus(error: Throwable): Int {
+                  var current: Throwable? = error
+                  while (current != null) {
+                      if (current is HttpDataSource.InvalidResponseCodeException) return current.responseCode
+                      current = current.cause
+                  }
+                  return -1
+              }
+          
+              private fun releaseNativePlayer() {
+                  playerView.player = null
+                  player?.release()
+                  player = null
+                  playerView.visibility = View.GONE
+                  webView.visibility = View.VISIBLE
+              }
+          
+              @Deprecated("Deprecated in Android")
+              override fun onBackPressed() {
+                  when {
+                      isFullscreen -> exitFullscreen()
+                      playerView.visibility == View.VISIBLE -> releaseNativePlayer()
+                      else -> finish()
+                  }
+              }
+          
+              override fun onPause() {
+                  if (playerView.visibility == View.VISIBLE) player?.pause()
+                  else if (::webView.isInitialized) {
+                      webView.evaluateJavascript("(function(){var v=document.querySelector('video');if(v)v.pause()})()", null)
+                  }
+                  super.onPause()
+              }
+          
+              override fun onDestroy() {
+                  playerViewOrNull()?.setPlayer(null)
+                  player?.release()
+                  player = null
+                  if (::webView.isInitialized) {
+                      webView.stopLoading()
+                      webView.destroy()
+                  }
+                  super.onDestroy()
+              }
+          
+              private fun playerViewOrNull(): PlayerView? = if (::playerView.isInitialized) playerView else null
           }
           EOF2
 
