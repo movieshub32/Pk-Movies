@@ -398,7 +398,7 @@ syncPlay();showUI();tick();
   // dedicated WebView whose base URL is the PixelDrain media URL. Keep the
   // movie detail page (including More Like This) alive underneath.
   if (window.AndroidBridge && typeof window.AndroidBridge.playPixelDrain === 'function') {
-    window.AndroidBridge.playPixelDrain(String(url), String(title || 'Movie'));
+    window.AndroidBridge.playPixelDrain(String(url), String(title || 'Movie'), page);
   } else {
     pixelDrainPlayer.srcdoc = page;
   }
