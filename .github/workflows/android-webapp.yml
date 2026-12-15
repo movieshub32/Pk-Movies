@@ -228,12 +228,29 @@ jobs:
           import android.widget.FrameLayout;
           import android.widget.LinearLayout;
           import android.widget.TextView;
+          import android.widget.VideoView;
+          import android.widget.MediaController;
+          import android.content.ContentValues;
+          import android.provider.MediaStore;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.RandomAccessFile;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.UUID;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
 
           public class MainActivity extends Activity {
               private WebView webView;
               private DownloadManager downloadManager;
               private final Handler downloadHandler = new Handler(Looper.getMainLooper());
               private final HashMap<Long, String> activeDownloads = new HashMap<>();
+              private final HashMap<String, JSONObject> downloadRecords = new HashMap<>();
+              private final ConcurrentHashMap<String, DownloadTask> downloadTasks = new ConcurrentHashMap<>();
+              private final ExecutorService downloadExecutor = Executors.newCachedThreadPool();
+              private static final String DOWNLOAD_PREFS = "pk_movies_downloads";
               private String pendingDownloadUrl = null;
               private String pendingDownloadTitle = null;
               private final Runnable downloadProgressPoller = () -> pollDownloads();
@@ -258,6 +275,12 @@ jobs:
                   public void downloadVideo(String mediaUrl, String title) {
                       runOnUiThread(() -> startNativeDownload(mediaUrl, title));
                   }
+                  @JavascriptInterface public String getDownloadHistory() { return serializeDownloadHistory(); }
+                  @JavascriptInterface public void pauseDownload(String id) { runOnUiThread(() -> pauseNativeDownload(id)); }
+                  @JavascriptInterface public void resumeDownload(String id) { runOnUiThread(() -> resumeNativeDownload(id)); }
+                  @JavascriptInterface public void retryDownload(String id) { runOnUiThread(() -> retryNativeDownload(id)); }
+                  @JavascriptInterface public void deleteDownloadHistory(String id) { runOnUiThread(() -> deleteNativeDownloadHistory(id)); }
+                  @JavascriptInterface public void playDownloaded(String uri) { runOnUiThread(() -> playNativeDownloaded(uri)); }
               }
 
               private void showPixelDrainPlayer(String mediaUrl, String title, String html) {
@@ -408,79 +431,229 @@ jobs:
                   return name;
               }
 
+              private synchronized void loadDownloadHistory() {
+                  if (!downloadRecords.isEmpty()) return;
+                  try {
+                      String raw = getSharedPreferences(DOWNLOAD_PREFS, MODE_PRIVATE).getString("items", "[]");
+                      org.json.JSONArray arr = new org.json.JSONArray(raw);
+                      for (int i=0;i<arr.length();i++) {
+                          JSONObject item = arr.getJSONObject(i);
+                          String state = item.optString("status", "Paused");
+                          if ("Downloading".equals(state) || "Queued".equals(state)) item.put("status", "Paused");
+                          downloadRecords.put(item.optString("id"), item);
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private synchronized String serializeDownloadHistory() {
+                  loadDownloadHistory();
+                  org.json.JSONArray arr = new org.json.JSONArray();
+                  for (JSONObject item : downloadRecords.values()) arr.put(item);
+                  return arr.toString();
+              }
+
+              private synchronized void persistDownloadHistory() {
+                  org.json.JSONArray arr = new org.json.JSONArray();
+                  for (JSONObject item : downloadRecords.values()) arr.put(item);
+                  getSharedPreferences(DOWNLOAD_PREFS, MODE_PRIVATE).edit().putString("items", arr.toString()).apply();
+                  if (webView != null) webView.evaluateJavascript("window.onNativeDownloadHistory && window.onNativeDownloadHistory(" + JSONObject.quote(arr.toString()) + ")", null);
+              }
+
+              private synchronized void updateDownloadRecord(String id, String status, long bytes, long total, long speed, String fileUri, String error) {
+                  try {
+                      JSONObject item = downloadRecords.get(id);
+                      if (item == null) return;
+                      item.put("status", status);
+                      item.put("bytes", bytes);
+                      item.put("total", total);
+                      item.put("speed", speed);
+                      if (fileUri != null) item.put("fileUri", fileUri);
+                      if (error != null) item.put("error", error);
+                      item.put("updatedAt", System.currentTimeMillis());
+                      persistDownloadHistory();
+                      int percent = total > 0 ? (int)Math.min(100, bytes * 100L / total) : 0;
+                      String js = "window.onNativeDownloadProgress && window.onNativeDownloadProgress("
+                          + JSONObject.quote(id) + "," + JSONObject.quote(item.optString("title")) + ","
+                          + percent + "," + JSONObject.quote(status) + "," + bytes + "," + total + "," + speed + ","
+                          + JSONObject.quote(fileUri == null ? "" : fileUri) + ")";
+                      if (webView != null) webView.evaluateJavascript(js, null);
+                  } catch (Exception ignored) {}
+              }
+
               private void startNativeDownload(String mediaUrl, String title) {
                   if (mediaUrl == null || !(mediaUrl.startsWith("https://") || mediaUrl.startsWith("http://"))) {
                       sendDownloadProgress(title, 0, "Failed: invalid download URL");
                       return;
                   }
-                  if (Build.VERSION.SDK_INT <= 32 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-                      pendingDownloadUrl = mediaUrl;
-                      pendingDownloadTitle = title;
-                      requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 901);
-                      sendDownloadProgress(title, 0, "Storage permission required");
-                      return;
-                  }
+                  loadDownloadHistory();
+                  String id = UUID.randomUUID().toString();
                   try {
-                      if (downloadManager == null) downloadManager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-                      DownloadManager.Request request = new DownloadManager.Request(Uri.parse(mediaUrl));
-                      request.setTitle(title == null || title.isEmpty() ? "PK Movies video" : title);
-                      request.setDescription("Downloading video from PK Movies");
-                      request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-                      request.setAllowedOverMetered(true);
-                      request.setAllowedOverRoaming(false);
-                      request.allowScanningByMediaScanner();
-                      request.setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, safeFileName(title));
-                      long id = downloadManager.enqueue(request);
-                      activeDownloads.put(id, title == null ? "PK Movies video" : title);
-                      sendDownloadProgress(title, 0, "Download started");
-                      downloadHandler.removeCallbacks(downloadProgressPoller);
-                      downloadHandler.post(downloadProgressPoller);
+                      JSONObject item = new JSONObject();
+                      item.put("id", id);
+                      item.put("title", title == null || title.isEmpty() ? "PK Movies video" : title);
+                      item.put("url", mediaUrl);
+                      item.put("status", "Queued");
+                      item.put("bytes", 0);
+                      item.put("total", -1);
+                      item.put("speed", 0);
+                      item.put("createdAt", System.currentTimeMillis());
+                      synchronized (this) { downloadRecords.put(id, item); persistDownloadHistory(); }
+                      runDownloadTask(id, false);
                   } catch (Exception e) {
-                      sendDownloadProgress(title, 0, "Failed to start: " + e.getMessage());
+                      sendDownloadProgress(title, 0, "Failed to create download");
                   }
               }
 
-              private void pollDownloads() {
-                  if (downloadManager == null || activeDownloads.isEmpty()) return;
-                  ArrayList<Long> finished = new ArrayList<>();
-                  for (Long id : new ArrayList<>(activeDownloads.keySet())) {
-                      String title = activeDownloads.get(id);
-                      Cursor cursor = null;
+              private void runDownloadTask(String id, boolean reset) {
+                  JSONObject item;
+                  synchronized (this) { loadDownloadHistory(); item = downloadRecords.get(id); }
+                  if (item == null || downloadTasks.containsKey(id)) return;
+                  DownloadTask task = new DownloadTask(id, item.optString("url"), item.optString("title"), reset);
+                  downloadTasks.put(id, task);
+                  downloadExecutor.execute(task);
+              }
+
+              private final class DownloadTask implements Runnable {
+                  final String id, mediaUrl, title;
+                  final boolean reset;
+                  volatile boolean paused = false;
+                  volatile HttpURLConnection connection;
+                  DownloadTask(String id, String mediaUrl, String title, boolean reset) {
+                      this.id=id; this.mediaUrl=mediaUrl; this.title=title; this.reset=reset;
+                  }
+                  @Override public void run() {
+                      File folder = new File(getExternalFilesDir(null), "pk-movies-downloads");
+                      if (!folder.exists()) folder.mkdirs();
+                      File partial = new File(folder, id + ".part");
+                      long downloaded = reset ? 0 : partial.exists() ? partial.length() : 0;
+                      if (reset && partial.exists()) partial.delete();
+                      long total = -1;
+                      long lastTime = System.currentTimeMillis(), lastBytes = downloaded, speed = 0;
                       try {
-                          cursor = downloadManager.query(new DownloadManager.Query().setFilterById(id));
-                          if (cursor == null || !cursor.moveToFirst()) continue;
-                          int status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
-                          long soFar = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
-                          long total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
-                          int percent = total > 0 ? (int) Math.min(100, (soFar * 100L) / total) : 0;
-                          if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                              String localUri = cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI));
-                              sendDownloadProgress(title, 100, "Download complete — adding to Gallery…");
-                              if (localUri != null && localUri.startsWith("file:")) {
-                                  String path = Uri.parse(localUri).getPath();
-                                  if (path != null) MediaScannerConnection.scanFile(this, new String[]{path}, null,
-                                      (p, uri) -> runOnUiThread(() -> sendDownloadProgress(title, 100, "Completed — saved in Movies / Gallery")));
-                              } else {
-                                  sendDownloadProgress(title, 100, "Completed — saved in Movies");
+                          connection = (HttpURLConnection)new URL(mediaUrl).openConnection();
+                          connection.setConnectTimeout(20000);
+                          connection.setReadTimeout(25000);
+                          connection.setInstanceFollowRedirects(true);
+                          connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36");
+                          if (downloaded > 0) connection.setRequestProperty("Range", "bytes=" + downloaded + "-");
+                          connection.connect();
+                          int code = connection.getResponseCode();
+                          if (downloaded > 0 && code == HttpURLConnection.HTTP_OK) {
+                              downloaded = 0;
+                              partial.delete();
+                          } else if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
+                              throw new Exception("Server response " + code);
+                          }
+                          String type = connection.getContentType();
+                          if (type != null && (type.toLowerCase().contains("text/html") || type.toLowerCase().contains("application/json"))) {
+                              throw new Exception("یہ لنک ویڈیو فائل کے بجائے ویب پیج دے رہا ہے");
+                          }
+                          long responseLength = connection.getContentLengthLong();
+                          total = responseLength > 0 ? downloaded + responseLength : -1;
+                          updateDownloadRecord(id, "Downloading", downloaded, total, 0, null, null);
+                          try (java.io.InputStream in = connection.getInputStream();
+                               RandomAccessFile out = new RandomAccessFile(partial, "rw")) {
+                              out.seek(downloaded);
+                              byte[] buffer = new byte[65536];
+                              int count;
+                              boolean checked = downloaded > 0;
+                              while ((count = in.read(buffer)) != -1) {
+                                  if (paused) break;
+                                  if (!checked) {
+                                      String head = new String(buffer, 0, Math.min(count, 32), java.nio.charset.StandardCharsets.UTF_8).trim().toLowerCase();
+                                      if (head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("{")) throw new Exception("سرور نے ویڈیو کے بجائے ویب پیج بھیجا ہے");
+                                      checked = true;
+                                  }
+                                  out.write(buffer, 0, count);
+                                  downloaded += count;
+                                  long now = System.currentTimeMillis();
+                                  if (now - lastTime >= 1000) {
+                                      speed = (downloaded - lastBytes) * 1000L / Math.max(1, now-lastTime);
+                                      lastTime=now; lastBytes=downloaded;
+                                      updateDownloadRecord(id, "Downloading", downloaded, total, speed, null, null);
+                                  }
                               }
-                              finished.add(id);
-                          } else if (status == DownloadManager.STATUS_FAILED) {
-                              int reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
-                              sendDownloadProgress(title, percent, "Download failed (code " + reason + ")");
-                              finished.add(id);
+                          }
+                          if (paused) {
+                              updateDownloadRecord(id, "Paused", downloaded, total, 0, null, null);
                           } else {
-                              String state = status == DownloadManager.STATUS_PAUSED ? "Paused" : "Downloading";
-                              sendDownloadProgress(title, percent, state);
+                              String published = publishDownloadedFile(partial, title);
+                              updateDownloadRecord(id, "Completed", downloaded, total > 0 ? total : downloaded, 0, published, null);
+                              partial.delete();
                           }
                       } catch (Exception e) {
-                          sendDownloadProgress(title, 0, "Download status unavailable");
+                          if (paused) updateDownloadRecord(id, "Paused", downloaded, total, 0, null, null);
+                          else updateDownloadRecord(id, "Failed", downloaded, total, 0, null, e.getMessage());
                       } finally {
-                          if (cursor != null) cursor.close();
+                          if (connection != null) connection.disconnect();
+                          downloadTasks.remove(id);
                       }
                   }
-                  for (Long id : finished) activeDownloads.remove(id);
-                  if (!activeDownloads.isEmpty()) downloadHandler.postDelayed(downloadProgressPoller, 500);
               }
+
+              private String publishDownloadedFile(File source, String title) throws Exception {
+                  String name = safeFileName(title);
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      ContentValues values = new ContentValues();
+                      values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name);
+                      values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+                      values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/PK Movies");
+                      values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+                      Uri uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
+                      if (uri == null) throw new Exception("Gallery میں فائل محفوظ نہیں ہو سکی");
+                      try (java.io.InputStream in = new FileInputStream(source);
+                           java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+                          byte[] b = new byte[65536]; int n;
+                          while ((n=in.read(b))!=-1) out.write(b,0,n);
+                      }
+                      values.clear(); values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0);
+                      getContentResolver().update(uri, values, null, null);
+                      return uri.toString();
+                  } else {
+                      File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "PK Movies");
+                      if (!dir.exists()) dir.mkdirs();
+                      File dest = new File(dir, name);
+                      try (java.io.InputStream in = new FileInputStream(source); java.io.OutputStream out = new java.io.FileOutputStream(dest)) {
+                          byte[] b = new byte[65536]; int n; while ((n=in.read(b))!=-1) out.write(b,0,n);
+                      }
+                      MediaScannerConnection.scanFile(this, new String[]{dest.getAbsolutePath()}, new String[]{"video/mp4"}, null);
+                      return Uri.fromFile(dest).toString();
+                  }
+              }
+
+              private void pauseNativeDownload(String id) {
+                  DownloadTask task = downloadTasks.get(id);
+                  if (task != null) { task.paused = true; if (task.connection != null) task.connection.disconnect(); }
+              }
+              private void resumeNativeDownload(String id) { runDownloadTask(id, false); }
+              private void retryNativeDownload(String id) { runDownloadTask(id, true); }
+              private synchronized void deleteNativeDownloadHistory(String id) {
+                  downloadRecords.remove(id);
+                  persistDownloadHistory();
+              }
+              private void playNativeDownloaded(String uri) {
+                  if (uri == null || uri.isEmpty()) return;
+                  try {
+                      Dialog dialog = new Dialog(this);
+                      LinearLayout layout = new LinearLayout(this);
+                      layout.setOrientation(LinearLayout.VERTICAL);
+                      layout.setBackgroundColor(Color.BLACK);
+                      VideoView video = new VideoView(this);
+                      MediaController controls = new MediaController(this);
+                      controls.setAnchorView(video);
+                      video.setMediaController(controls);
+                      layout.addView(video, new LinearLayout.LayoutParams(-1, dp(240)));
+                      dialog.setContentView(layout);
+                      dialog.show();
+                      if (dialog.getWindow()!=null) dialog.getWindow().setLayout(-1, dp(280));
+                      video.setVideoURI(Uri.parse(uri));
+                      video.setOnPreparedListener(mp -> video.start());
+                  } catch (Exception e) {
+                      new AlertDialog.Builder(this).setMessage("یہ ویڈیو اس پلیئر میں نہیں کھل سکی").setPositiveButton("OK", null).show();
+                  }
+              }
+
+              private void pollDownloads() { }
 
               @Override
               public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
