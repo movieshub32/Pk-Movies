@@ -550,8 +550,8 @@ jobs:
                               }
                           }
                           String type = connection.getContentType();
-                          if (type != null && (type.toLowerCase().contains("text/html") || type.toLowerCase().contains("application/json") || type.toLowerCase().startsWith("text/plain"))) {
-                              throw new Exception("یہ لنک ویڈیو فائل کے بجائے ویب پیج یا متن دے رہا ہے");
+                          if (type != null && (type.toLowerCase().contains("text/html") || type.toLowerCase().contains("application/json") || type.toLowerCase().startsWith("text/plain") || type.toLowerCase().contains("mpegurl"))) {
+                              throw new Exception("یہ براہِ راست ویڈیو فائل نہیں؛ ویب پیج یا اسٹریمنگ پلے لسٹ ملی ہے");
                           }
                           long responseLength = -1;
                           try { responseLength = Long.parseLong(connection.getHeaderField("Content-Length")); } catch (Exception ignored) {}
@@ -567,7 +567,7 @@ jobs:
                                   if (paused) break;
                                   if (!checked) {
                                       String head = new String(buffer, 0, Math.min(count, 32), java.nio.charset.StandardCharsets.UTF_8).trim().toLowerCase();
-                                      if (head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("{")) throw new Exception("سرور نے ویڈیو کے بجائے ویب پیج بھیجا ہے");
+                                      if (head.startsWith("<!doctype html") || head.startsWith("<html") || head.startsWith("{") || head.startsWith("#extm3u")) throw new Exception("سرور نے ویڈیو کے بجائے ویب پیج یا اسٹریمنگ پلے لسٹ بھیجی ہے");
                                       checked = true;
                                   }
                                   out.write(buffer, 0, count);
