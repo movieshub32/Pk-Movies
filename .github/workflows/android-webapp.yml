@@ -162,7 +162,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF2'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET"/>
-              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
               <application
                   android:label="@string/app_name"
                   android:icon="@mipmap/ic_launcher"
@@ -394,7 +394,7 @@ jobs:
                   String name = title == null ? "PK Movies video" : title.trim();
                   name = name.replaceAll("[\\\\/:*?\\\"<>|]", "_").replaceAll("\\s+", " ");
                   if (name.isEmpty()) name = "PK Movies video";
-                  if (!name.toLowerCase().matches(".*\\\\.(mp4|m4v|mkv|webm|avi|mov|3gp)$")) name += ".mp4";
+                  if (!name.toLowerCase().matches(".*\\.(mp4|m4v|mkv|webm|avi|mov|3gp)$")) name += ".mp4";
                   return name;
               }
 
@@ -403,7 +403,7 @@ jobs:
                       sendDownloadProgress(title, 0, "Failed: invalid download URL");
                       return;
                   }
-                  if (Build.VERSION.SDK_INT <= 28 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                  if (Build.VERSION.SDK_INT <= 32 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
                       pendingDownloadUrl = mediaUrl;
                       pendingDownloadTitle = title;
                       requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 901);
