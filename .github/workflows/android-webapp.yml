@@ -48,8 +48,17 @@ jobs:
             exit 1
           fi
 
-          cp "$PROJECT_DIR/index.html" ./index.html
-          cp "$PROJECT_DIR/icon.png" ./icon.png
+          if [ ! -f ./index.html ]; then
+            cp "$PROJECT_DIR/index.html" ./index.html
+            echo "Copied index.html from ZIP because repository root did not contain one."
+          else
+            echo "Keeping repository root index.html as the active website source."
+          fi
+          if [ ! -f ./icon.png ]; then
+            cp "$PROJECT_DIR/icon.png" ./icon.png
+          else
+            echo "Keeping repository root icon.png."
+          fi
           echo "Project files extracted successfully."
 
       - name: Publish extracted website files to GitHub Pages branch
