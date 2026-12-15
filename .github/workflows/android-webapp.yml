@@ -543,12 +543,18 @@ jobs:
                               partial.delete();
                           } else if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
                               throw new Exception("Server response " + code);
+                          } else if (downloaded > 0 && code == HttpURLConnection.HTTP_PARTIAL) {
+                              String contentRange = connection.getHeaderField("Content-Range");
+                              if (contentRange == null || !contentRange.startsWith("bytes " + downloaded + "-")) {
+                                  throw new Exception("سرور نے درست Resume رینج نہیں دی؛ Retry کریں");
+                              }
                           }
                           String type = connection.getContentType();
-                          if (type != null && (type.toLowerCase().contains("text/html") || type.toLowerCase().contains("application/json"))) {
-                              throw new Exception("یہ لنک ویڈیو فائل کے بجائے ویب پیج دے رہا ہے");
+                          if (type != null && (type.toLowerCase().contains("text/html") || type.toLowerCase().contains("application/json") || type.toLowerCase().startsWith("text/plain"))) {
+                              throw new Exception("یہ لنک ویڈیو فائل کے بجائے ویب پیج یا متن دے رہا ہے");
                           }
-                          long responseLength = connection.getContentLengthLong();
+                          long responseLength = -1;
+                          try { responseLength = Long.parseLong(connection.getHeaderField("Content-Length")); } catch (Exception ignored) {}
                           total = responseLength > 0 ? downloaded + responseLength : -1;
                           updateDownloadRecord(id, "Downloading", downloaded, total, 0, null, null);
                           try (java.io.InputStream in = connection.getInputStream();
@@ -623,7 +629,13 @@ jobs:
 
               private void pauseNativeDownload(String id) {
                   DownloadTask task = downloadTasks.get(id);
-                  if (task != null) { task.paused = true; if (task.connection != null) task.connection.disconnect(); }
+                  if (task != null) {
+                      task.paused = true;
+                      JSONObject item;
+                      synchronized (this) { item = downloadRecords.get(id); }
+                      if (item != null) updateDownloadRecord(id, "Paused", item.optLong("bytes"), item.optLong("total", -1), 0, null, null);
+                      if (task.connection != null) task.connection.disconnect();
+                  }
               }
               private void resumeNativeDownload(String id) { runDownloadTask(id, false); }
               private void retryNativeDownload(String id) { runDownloadTask(id, true); }
