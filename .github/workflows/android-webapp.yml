@@ -456,7 +456,7 @@ jobs:
                   org.json.JSONArray arr = new org.json.JSONArray();
                   for (JSONObject item : downloadRecords.values()) arr.put(item);
                   getSharedPreferences(DOWNLOAD_PREFS, MODE_PRIVATE).edit().putString("items", arr.toString()).apply();
-                  if (webView != null) webView.evaluateJavascript("window.onNativeDownloadHistory && window.onNativeDownloadHistory(" + JSONObject.quote(arr.toString()) + ")", null);
+                  if (webView != null) runOnUiThread(() -> webView.evaluateJavascript("window.onNativeDownloadHistory && window.onNativeDownloadHistory(" + JSONObject.quote(arr.toString()) + ")", null));
               }
 
               private synchronized void updateDownloadRecord(String id, String status, long bytes, long total, long speed, String fileUri, String error) {
