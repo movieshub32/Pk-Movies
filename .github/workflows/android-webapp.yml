@@ -476,7 +476,7 @@ jobs:
                           + JSONObject.quote(id) + "," + JSONObject.quote(item.optString("title")) + ","
                           + percent + "," + JSONObject.quote(status) + "," + bytes + "," + total + "," + speed + ","
                           + JSONObject.quote(fileUri == null ? "" : fileUri) + ")";
-                      if (webView != null) webView.evaluateJavascript(js, null);
+                      if (webView != null) runOnUiThread(() -> webView.evaluateJavascript(js, null));
                   } catch (Exception ignored) {}
               }
 
