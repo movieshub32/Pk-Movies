@@ -162,6 +162,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF2'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
               <application
                   android:label="@string/app_name"
                   android:icon="@mipmap/ic_launcher"
@@ -184,8 +185,21 @@ jobs:
           cat > app/src/main/java/com/pkmovies/webapp/MainActivity.java <<'EOF2'
           package com.pkmovies.webapp;
 
+          import android.Manifest;
           import android.app.Activity;
           import android.app.AlertDialog;
+          import android.app.DownloadManager;
+          import android.content.pm.PackageManager;
+          import android.database.Cursor;
+          import android.media.MediaScannerConnection;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Environment;
+          import android.os.Handler;
+          import android.os.Looper;
+          import org.json.JSONObject;
+          import java.util.ArrayList;
+          import java.util.HashMap;
           import android.app.Dialog;
           import android.content.pm.ActivityInfo;
           import android.graphics.Color;
@@ -207,6 +221,12 @@ jobs:
 
           public class MainActivity extends Activity {
               private WebView webView;
+              private DownloadManager downloadManager;
+              private final Handler downloadHandler = new Handler(Looper.getMainLooper());
+              private final HashMap<Long, String> activeDownloads = new HashMap<>();
+              private String pendingDownloadUrl = null;
+              private String pendingDownloadTitle = null;
+              private final Runnable downloadProgressPoller = () -> pollDownloads();
               private FrameLayout fullscreenContainer;
               private View fullscreenView;
               private WebChromeClient.CustomViewCallback fullscreenCallback;
@@ -222,6 +242,11 @@ jobs:
                   @JavascriptInterface
                   public void playPixelDrain(String mediaUrl, String title, String html) {
                       runOnUiThread(() -> showPixelDrainPlayer(mediaUrl, title, html));
+                  }
+
+                  @JavascriptInterface
+                  public void downloadVideo(String mediaUrl, String title) {
+                      runOnUiThread(() -> startNativeDownload(mediaUrl, title));
                   }
               }
 
@@ -357,6 +382,114 @@ jobs:
                   }
               }
 
+              private void sendDownloadProgress(String title, int percent, String status) {
+                  if (webView == null) return;
+                  String js = "window.onNativeDownloadProgress && window.onNativeDownloadProgress("
+                      + JSONObject.quote(title == null ? "PK Movies video" : title) + ","
+                      + percent + "," + JSONObject.quote(status) + ")";
+                  webView.evaluateJavascript(js, null);
+              }
+
+              private String safeFileName(String title) {
+                  String name = title == null ? "PK Movies video" : title.trim();
+                  name = name.replaceAll("[\\\\/:*?\\\"<>|]", "_").replaceAll("\\s+", " ");
+                  if (name.isEmpty()) name = "PK Movies video";
+                  if (!name.toLowerCase().matches(".*\\\\.(mp4|m4v|mkv|webm|avi|mov|3gp)$")) name += ".mp4";
+                  return name;
+              }
+
+              private void startNativeDownload(String mediaUrl, String title) {
+                  if (mediaUrl == null || !(mediaUrl.startsWith("https://") || mediaUrl.startsWith("http://"))) {
+                      sendDownloadProgress(title, 0, "Failed: invalid download URL");
+                      return;
+                  }
+                  if (Build.VERSION.SDK_INT <= 28 && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+                      pendingDownloadUrl = mediaUrl;
+                      pendingDownloadTitle = title;
+                      requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, 901);
+                      sendDownloadProgress(title, 0, "Storage permission required");
+                      return;
+                  }
+                  try {
+                      if (downloadManager == null) downloadManager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+                      DownloadManager.Request request = new DownloadManager.Request(Uri.parse(mediaUrl));
+                      request.setTitle(title == null || title.isEmpty() ? "PK Movies video" : title);
+                      request.setDescription("Downloading video from PK Movies");
+                      request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                      request.setAllowedOverMetered(true);
+                      request.setAllowedOverRoaming(false);
+                      request.allowScanningByMediaScanner();
+                      request.setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, safeFileName(title));
+                      long id = downloadManager.enqueue(request);
+                      activeDownloads.put(id, title == null ? "PK Movies video" : title);
+                      sendDownloadProgress(title, 0, "Download started");
+                      downloadHandler.removeCallbacks(downloadProgressPoller);
+                      downloadHandler.post(downloadProgressPoller);
+                  } catch (Exception e) {
+                      sendDownloadProgress(title, 0, "Failed to start: " + e.getMessage());
+                  }
+              }
+
+              private void pollDownloads() {
+                  if (downloadManager == null || activeDownloads.isEmpty()) return;
+                  ArrayList<Long> finished = new ArrayList<>();
+                  for (Long id : new ArrayList<>(activeDownloads.keySet())) {
+                      String title = activeDownloads.get(id);
+                      Cursor cursor = null;
+                      try {
+                          cursor = downloadManager.query(new DownloadManager.Query().setFilterById(id));
+                          if (cursor == null || !cursor.moveToFirst()) continue;
+                          int status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                          long soFar = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR));
+                          long total = cursor.getLong(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES));
+                          int percent = total > 0 ? (int) Math.min(100, (soFar * 100L) / total) : 0;
+                          if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                              String localUri = cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI));
+                              sendDownloadProgress(title, 100, "Download complete — adding to Gallery…");
+                              if (localUri != null && localUri.startsWith("file:")) {
+                                  String path = Uri.parse(localUri).getPath();
+                                  if (path != null) MediaScannerConnection.scanFile(this, new String[]{path}, null,
+                                      (p, uri) -> runOnUiThread(() -> sendDownloadProgress(title, 100, "Completed — saved in Movies / Gallery")));
+                              } else {
+                                  sendDownloadProgress(title, 100, "Completed — saved in Movies");
+                              }
+                              finished.add(id);
+                          } else if (status == DownloadManager.STATUS_FAILED) {
+                              int reason = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON));
+                              sendDownloadProgress(title, percent, "Download failed (code " + reason + ")");
+                              finished.add(id);
+                          } else {
+                              String state = status == DownloadManager.STATUS_PAUSED ? "Paused" : "Downloading";
+                              sendDownloadProgress(title, percent, state);
+                          }
+                      } catch (Exception e) {
+                          sendDownloadProgress(title, 0, "Download status unavailable");
+                      } finally {
+                          if (cursor != null) cursor.close();
+                      }
+                  }
+                  for (Long id : finished) activeDownloads.remove(id);
+                  if (!activeDownloads.isEmpty()) downloadHandler.postDelayed(downloadProgressPoller, 500);
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+                  if (requestCode == 901) {
+                      if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                          String url = pendingDownloadUrl;
+                          String title = pendingDownloadTitle;
+                          pendingDownloadUrl = null;
+                          pendingDownloadTitle = null;
+                          startNativeDownload(url, title);
+                      } else {
+                          sendDownloadProgress(pendingDownloadTitle, 0, "Storage permission denied");
+                          pendingDownloadUrl = null;
+                          pendingDownloadTitle = null;
+                      }
+                  }
+              }
+
               private void exitFullscreen() {
                   if (fullscreenView == null) return;
                   fullscreenContainer.removeView(fullscreenView);
@@ -396,6 +529,7 @@ jobs:
 
               @Override
               protected void onDestroy() {
+                  downloadHandler.removeCallbacks(downloadProgressPoller);
                   closePixelDrainPlayer();
                   if (webView != null) {
                       webView.stopLoading();
