@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/android-webapp.yml'
       - 'index.html'
+      - 'icon.png'
       - '*.zip'
 
 permissions:
