@@ -138,6 +138,11 @@ jobs:
               id 'com.android.application'
           }
 
+          dependencies {
+              implementation 'androidx.media3:media3-exoplayer:1.5.1'
+              implementation 'androidx.media3:media3-ui:1.5.1'
+          }
+
           android {
               namespace 'com.pkmovies.webapp'
               compileSdk 35
@@ -242,6 +247,13 @@ jobs:
           import java.util.concurrent.ConcurrentHashMap;
           import java.util.concurrent.ExecutorService;
           import java.util.concurrent.Executors;
+          import androidx.media3.common.MediaItem;
+          import androidx.media3.common.Player;
+          import androidx.media3.common.util.UnstableApi;
+          import androidx.media3.datasource.DefaultHttpDataSource;
+          import androidx.media3.exoplayer.ExoPlayer;
+          import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+          import androidx.media3.ui.PlayerView;
 
           public class MainActivity extends Activity {
               private WebView webView;
@@ -261,6 +273,10 @@ jobs:
               private int previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
               private Dialog pixelDrainDialog;
               private WebView pixelDrainWebView;
+              private Dialog nativePixelDrainDialog;
+              private ExoPlayer nativePixelDrainPlayer;
+              private String activePixelDrainUrl = "";
+              private String activePixelDrainTitle = "Now Playing";
 
               private int dp(float value) {
                   return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
@@ -272,6 +288,10 @@ jobs:
                       runOnUiThread(() -> showPixelDrainPlayer(mediaUrl, title, html));
                   }
 
+                  @JavascriptInterface
+                  public void openNative() { runOnUiThread(() -> playPixelDrainNative(activePixelDrainUrl, activePixelDrainTitle)); }
+                  @JavascriptInterface
+                  public void closePixelDrain() { runOnUiThread(() -> { closeNativePixelDrainPlayer(); closePixelDrainPlayer(); }); }
                   @JavascriptInterface
                   public void downloadVideo(String mediaUrl, String title) {
                       runOnUiThread(() -> startNativeDownload(mediaUrl, title));
@@ -286,6 +306,8 @@ jobs:
 
               private void showPixelDrainPlayer(String mediaUrl, String title, String html) {
                   closePixelDrainPlayer();
+                  activePixelDrainUrl = mediaUrl == null ? "" : mediaUrl;
+                  activePixelDrainTitle = title == null || title.isEmpty() ? "Now Playing" : title;
                   Dialog dialog = new Dialog(this);
                   LinearLayout panel = new LinearLayout(this);
                   panel.setOrientation(LinearLayout.VERTICAL);
@@ -320,6 +342,7 @@ jobs:
                   CookieManager.getInstance().setAcceptThirdPartyCookies(playerWeb, true);
                   playerWeb.setWebViewClient(new WebViewClient());
                   playerWeb.setWebChromeClient(new WebChromeClient());
+                  playerWeb.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
                   panel.addView(header, new LinearLayout.LayoutParams(-1, dp(42)));
                   panel.addView(playerWeb, new LinearLayout.LayoutParams(-1, dp(218)));
                   dialog.setContentView(panel);
@@ -347,6 +370,73 @@ jobs:
 
               private void closePixelDrainPlayer() {
                   if (pixelDrainDialog != null && pixelDrainDialog.isShowing()) pixelDrainDialog.dismiss();
+              }
+
+
+              @androidx.media3.common.util.UnstableApi
+              private void playPixelDrainNative(String mediaUrl, String title) {
+                  if (mediaUrl == null || mediaUrl.trim().isEmpty()) return;
+                  closeNativePixelDrainPlayer();
+                  String cleanUrl = mediaUrl.trim();
+                  try {
+                      Uri parsed = Uri.parse(cleanUrl);
+                      if (parsed.getQueryParameterNames().contains("download")) {
+                          cleanUrl = parsed.buildUpon().clearQuery().build().toString();
+                      }
+                  } catch (Exception ignored) {}
+
+                  HashMap<String, String> headers = new HashMap<>();
+                  headers.put("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36");
+                  try {
+                      Uri parsed = Uri.parse(cleanUrl);
+                      String host = parsed.getHost() == null ? "" : parsed.getHost();
+                      if (host.endsWith("pixeldrain.dev") || host.endsWith("pixeldrain.com")) {
+                          String origin = parsed.getScheme() + "://" + host;
+                          headers.put("Referer", origin + "/");
+                          headers.put("Origin", origin);
+                      }
+                  } catch (Exception ignored) {}
+
+                  DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
+                      .setUserAgent(headers.remove("User-Agent"))
+                      .setAllowCrossProtocolRedirects(true)
+                      .setConnectTimeoutMs(20000)
+                      .setReadTimeoutMs(30000)
+                      .setDefaultRequestProperties(headers);
+                  ExoPlayer player = new ExoPlayer.Builder(this)
+                      .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
+                      .build();
+                  PlayerView playerView = new PlayerView(this);
+                  playerView.setUseController(true);
+                  playerView.setPlayer(player);
+                  playerView.setBackgroundColor(Color.BLACK);
+                  Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
+                  dialog.setContentView(playerView);
+                  dialog.setOnDismissListener(d -> {
+                      if (nativePixelDrainPlayer == player) nativePixelDrainPlayer = null;
+                      playerView.setPlayer(null);
+                      player.release();
+                      if (nativePixelDrainDialog == dialog) nativePixelDrainDialog = null;
+                  });
+                  nativePixelDrainPlayer = player;
+                  nativePixelDrainDialog = dialog;
+                  dialog.show();
+                  if (dialog.getWindow() != null) {
+                      dialog.getWindow().setLayout(-1, -1);
+                      dialog.getWindow().setBackgroundDrawableResource(android.R.color.black);
+                  }
+                  player.setMediaItem(MediaItem.fromUri(cleanUrl));
+                  player.prepare();
+                  player.play();
+              }
+
+              private void closeNativePixelDrainPlayer() {
+                  if (nativePixelDrainDialog != null && nativePixelDrainDialog.isShowing()) {
+                      nativePixelDrainDialog.dismiss();
+                  } else if (nativePixelDrainPlayer != null) {
+                      nativePixelDrainPlayer.release();
+                      nativePixelDrainPlayer = null;
+                  }
               }
 
               @Override
@@ -705,6 +795,10 @@ jobs:
               public void onBackPressed() {
                   if (fullscreenView != null) {
                       exitFullscreen();
+                  } else if (nativePixelDrainDialog != null && nativePixelDrainDialog.isShowing()) {
+                      closeNativePixelDrainPlayer();
+                  } else if (pixelDrainDialog != null && pixelDrainDialog.isShowing()) {
+                      closePixelDrainPlayer();
                   } else if (webView != null && webView.canGoBack()) {
                       webView.goBack();
                   } else {
@@ -726,6 +820,7 @@ jobs:
               @Override
               protected void onDestroy() {
                   downloadHandler.removeCallbacks(downloadProgressPoller);
+                  closeNativePixelDrainPlayer();
                   closePixelDrainPlayer();
                   if (webView != null) {
                       webView.stopLoading();
