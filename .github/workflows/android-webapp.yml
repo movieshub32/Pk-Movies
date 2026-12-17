@@ -221,6 +221,8 @@ jobs:
           import android.graphics.Color;
           import android.os.Bundle;
           import android.view.View;
+          import android.view.MotionEvent;
+          import android.view.GestureDetector;
           import android.view.Window;
           import android.webkit.CookieManager;
           import android.webkit.JavascriptInterface;
@@ -330,10 +332,18 @@ jobs:
               }
 
               private void updatePixelDrainBoundsOnUi(float left, float top, float width, float height) {
-                  pixelDrainLeft = Math.max(0, dp(left));
-                  pixelDrainTop = Math.max(0, dp(top));
-                  pixelDrainWidth = Math.max(dp(180), dp(width));
-                  pixelDrainHeight = Math.max(dp(180), dp(height));
+                  int[] webLocation = new int[2];
+                  int[] rootLocation = new int[2];
+                  if (webView != null && fullscreenContainer != null) {
+                      webView.getLocationOnScreen(webLocation);
+                      fullscreenContainer.getLocationOnScreen(rootLocation);
+                  }
+                  pixelDrainLeft = Math.max(0, webLocation[0] - rootLocation[0] + dp(left));
+                  pixelDrainTop = Math.max(0, webLocation[1] - rootLocation[1] + dp(top));
+                  int availableWidth = fullscreenContainer == null ? dp(width) : fullscreenContainer.getWidth() - pixelDrainLeft;
+                  int availableHeight = fullscreenContainer == null ? dp(height) : fullscreenContainer.getHeight() - pixelDrainTop;
+                  pixelDrainWidth = Math.max(dp(1), Math.min(dp(width), Math.max(0, availableWidth)));
+                  pixelDrainHeight = Math.max(dp(1), Math.min(dp(height), Math.max(0, availableHeight)));
                   if (nativePixelDrainOverlay != null && !pixelDrainFullscreen) {
                       FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(pixelDrainWidth, pixelDrainHeight);
                       lp.leftMargin = pixelDrainLeft; lp.topMargin = pixelDrainTop;
@@ -372,6 +382,20 @@ jobs:
                   nativePixelDrainView.setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS);
                   nativePixelDrainView.setBackgroundColor(Color.BLACK);
                   nativePixelDrainView.setPlayer(nativePixelDrainPlayer);
+                  GestureDetector seekGesture = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+                      @Override public boolean onDown(MotionEvent e) { return true; }
+                      @Override public boolean onDoubleTap(MotionEvent e) {
+                          if (nativePixelDrainPlayer == null || nativePixelDrainView == null) return false;
+                          long target = nativePixelDrainPlayer.getCurrentPosition() + (e.getX() < nativePixelDrainView.getWidth() / 2f ? -10000L : 10000L);
+                          long duration = nativePixelDrainPlayer.getDuration();
+                          if (target < 0) target = 0;
+                          if (duration > 0) target = Math.min(target, duration);
+                          nativePixelDrainPlayer.seekTo(target);
+                          nativePixelDrainView.showController();
+                          return true;
+                      }
+                  });
+                  nativePixelDrainView.setOnTouchListener((view, event) -> { seekGesture.onTouchEvent(event); return false; });
                   nativePixelDrainOverlay = new FrameLayout(this);
                   nativePixelDrainOverlay.setBackgroundColor(Color.BLACK);
                   nativePixelDrainOverlay.addView(nativePixelDrainView, new FrameLayout.LayoutParams(-1, -1));
@@ -427,6 +451,7 @@ jobs:
                   FrameLayout.LayoutParams overlayLp = new FrameLayout.LayoutParams(pixelDrainWidth, pixelDrainHeight);
                   overlayLp.leftMargin = pixelDrainLeft; overlayLp.topMargin = pixelDrainTop;
                   fullscreenContainer.addView(nativePixelDrainOverlay, overlayLp);
+                  nativePixelDrainOverlay.bringToFront();
                   nativePixelDrainPlayer.setMediaItem(MediaItem.fromUri(cleanUrl));
                   nativePixelDrainPlayer.prepare();
                   nativePixelDrainPlayer.play();
