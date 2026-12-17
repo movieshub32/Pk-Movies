@@ -377,6 +377,19 @@ jobs:
                   nativePixelDrainView.setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS);
                   nativePixelDrainView.setBackgroundColor(Color.BLACK);
                   nativePixelDrainView.setPlayer(nativePixelDrainPlayer);
+                  // Keep the controller minimal: remove the built-in skip buttons.
+                  nativePixelDrainView.post(() -> {
+                      int[] hiddenIds = {
+                          androidx.media3.ui.R.id.exo_rew,
+                          androidx.media3.ui.R.id.exo_ffwd,
+                          androidx.media3.ui.R.id.exo_prev,
+                          androidx.media3.ui.R.id.exo_next
+                      };
+                      for (int id : hiddenIds) {
+                          View control = nativePixelDrainView.findViewById(id);
+                          if (control != null) control.setVisibility(View.GONE);
+                      }
+                  });
                   GestureDetector seekGesture = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
                       @Override public boolean onDown(MotionEvent e) { return true; }
                       @Override public boolean onDoubleTap(MotionEvent e) {
@@ -395,18 +408,7 @@ jobs:
                   nativePixelDrainOverlay.setBackgroundColor(Color.BLACK);
                   nativePixelDrainOverlay.addView(nativePixelDrainView, new FrameLayout.LayoutParams(-1, -1));
 
-                  ImageButton rotate = new ImageButton(this);
-                  rotate.setImageResource(android.R.drawable.ic_menu_rotate);
-                  rotate.setBackgroundColor(Color.TRANSPARENT);
-                  FrameLayout.LayoutParams rotateLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.TOP | Gravity.RIGHT);
-                  rotateLp.setMargins(0, dp(6), dp(8), 0);
-                  nativePixelDrainOverlay.addView(rotate, rotateLp);
-                  rotate.setOnClickListener(v -> {
-                      if (getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
-                          setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-                      else setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-                  });
-
+                  // Minimal controls matching the supplied reference: volume, fullscreen and overflow.
                   ImageButton volume = new ImageButton(this);
                   volume.setImageResource(android.R.drawable.ic_lock_silent_mode_off);
                   volume.setBackgroundColor(Color.TRANSPARENT);
@@ -419,11 +421,14 @@ jobs:
                       volume.setImageResource(muted ? android.R.drawable.ic_lock_silent_mode : android.R.drawable.ic_lock_silent_mode_off);
                   });
 
-                  ImageButton fullscreen = new ImageButton(this);
-                  fullscreen.setImageResource(android.R.drawable.ic_menu_view);
+                  Button fullscreen = new Button(this);
+                  fullscreen.setText("⛶");
+                  fullscreen.setTextColor(Color.WHITE);
+                  fullscreen.setTextSize(25);
+                  fullscreen.setPadding(0, 0, 0, 0);
                   fullscreen.setBackgroundColor(Color.TRANSPARENT);
                   FrameLayout.LayoutParams fullLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.BOTTOM | Gravity.RIGHT);
-                  fullLp.setMargins(0, 0, dp(44), dp(42));
+                  fullLp.setMargins(0, 0, dp(48), dp(42));
                   nativePixelDrainOverlay.addView(fullscreen, fullLp);
                   fullscreen.setOnClickListener(v -> {
                       if (!pixelDrainFullscreen) {
@@ -441,6 +446,29 @@ jobs:
                           lp.leftMargin = pixelDrainLeft; lp.topMargin = pixelDrainTop;
                           nativePixelDrainOverlay.setLayoutParams(lp);
                       }
+                  });
+
+                  ImageButton more = new ImageButton(this);
+                  more.setImageResource(android.R.drawable.ic_menu_more);
+                  more.setBackgroundColor(Color.TRANSPARENT);
+                  FrameLayout.LayoutParams moreLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.BOTTOM | Gravity.RIGHT);
+                  moreLp.setMargins(0, 0, dp(2), dp(42));
+                  nativePixelDrainOverlay.addView(more, moreLp);
+                  more.setOnClickListener(v -> {
+                      android.widget.PopupMenu popup = new android.widget.PopupMenu(this, more);
+                      popup.getMenu().add("Playback speed").setOnMenuItemClickListener(item -> {
+                          android.widget.PopupMenu speeds = new android.widget.PopupMenu(this, more);
+                          for (float rate : new float[]{0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f}) {
+                              speeds.getMenu().add(rate + "×").setOnMenuItemClickListener(speedItem -> {
+                                  if (nativePixelDrainPlayer != null)
+                                      nativePixelDrainPlayer.setPlaybackSpeed(rate);
+                                  return true;
+                              });
+                          }
+                          speeds.show();
+                          return true;
+                      });
+                      popup.show();
                   });
 
                   FrameLayout.LayoutParams overlayLp = new FrameLayout.LayoutParams(pixelDrainWidth, pixelDrainHeight);
