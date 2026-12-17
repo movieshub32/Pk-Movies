@@ -219,6 +219,7 @@ jobs:
           import android.app.Dialog;
           import android.content.pm.ActivityInfo;
           import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
           import android.os.Bundle;
           import android.view.View;
           import android.view.MotionEvent;
@@ -274,14 +275,22 @@ jobs:
               private View fullscreenView;
               private WebChromeClient.CustomViewCallback fullscreenCallback;
               private int previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+
               private FrameLayout nativePixelDrainOverlay;
               private PlayerView nativePixelDrainView;
               private ExoPlayer nativePixelDrainPlayer;
+              private ImageButton centerPlayPauseBtn;
+              private ImageButton volumeBtn;
+              private ImageButton fullscreenBtn;
+              private ImageButton moreBtn;
+              private TextView seekFeedbackBadge;
+              private final Handler seekFeedbackHandler = new Handler(Looper.getMainLooper());
               private String activePixelDrainUrl = "";
               private String activePixelDrainTitle = "Now Playing";
               private int pixelDrainLeft, pixelDrainTop, pixelDrainWidth, pixelDrainHeight;
               private boolean pixelDrainFullscreen = false;
-              private int pixelDrainPreviousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+              private boolean pixelDrainPausedByBackground = false;
+              private boolean pixelDrainUserPaused = false;
 
               private int dp(float value) {
                   return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
@@ -297,7 +306,13 @@ jobs:
                       runOnUiThread(() -> updatePixelDrainBoundsOnUi(left, top, width, height, scale));
                   }
                   @JavascriptInterface
-                  public void closePixelDrain() { runOnUiThread(() -> closePixelDrainPlayer()); }
+                  public void closePixelDrain() {
+                      runOnUiThread(() -> closePixelDrainPlayer());
+                  }
+                  @JavascriptInterface
+                  public void onHostBackground() {
+                      runOnUiThread(() -> handleBackgroundPause());
+                  }
                   @JavascriptInterface
                   public void downloadVideo(String mediaUrl, String title) {
                       runOnUiThread(() -> startNativeDownload(mediaUrl, title));
@@ -310,53 +325,155 @@ jobs:
                   @JavascriptInterface public void playDownloaded(String uri) { runOnUiThread(() -> playNativeDownloaded(uri)); }
               }
 
+              private void handleBackgroundPause() {
+                  if (nativePixelDrainPlayer != null) {
+                      if (nativePixelDrainPlayer.isPlaying()) {
+                          pixelDrainPausedByBackground = true;
+                          nativePixelDrainPlayer.pause();
+                      }
+                  }
+                  if (webView != null) {
+                      webView.evaluateJavascript(
+                          "(function(){try{document.querySelectorAll('video,audio').forEach(function(el){el.pause();});}catch(e){}})();",
+                          null
+                      );
+                  }
+              }
+
+              private void restoreSystemBarsFromFullscreen() {
+                  Window w = getWindow();
+                  w.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                  w.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+              }
+
+              private void applyFullscreenSystemBars() {
+                  Window w = getWindow();
+                  w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+                  w.getDecorView().setSystemUiVisibility(
+                      View.SYSTEM_UI_FLAG_FULLSCREEN
+                      | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                      | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                      | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                      | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                  );
+              }
+
+              private void exitPixelDrainFullscreenOnly() {
+                  if (!pixelDrainFullscreen) return;
+                  pixelDrainFullscreen = false;
+                  restoreSystemBarsFromFullscreen();
+                  setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                  if (fullscreenBtn != null) {
+                      fullscreenBtn.setImageResource(android.R.drawable.ic_menu_crop);
+                  }
+                  if (nativePixelDrainOverlay != null) {
+                      FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                          Math.max(dp(180), pixelDrainWidth),
+                          Math.max(dp(100), pixelDrainHeight)
+                      );
+                      lp.leftMargin = pixelDrainLeft;
+                      lp.topMargin = pixelDrainTop;
+                      nativePixelDrainOverlay.setLayoutParams(lp);
+                  }
+                  if (webView != null) {
+                      webView.postDelayed(() -> webView.evaluateJavascript(
+                          "window.syncPixelDrainBounds && window.syncPixelDrainBounds();", null
+                      ), 120);
+                  }
+              }
+
               private void showPixelDrainPlayer(String mediaUrl, String title, float left, float top, float width, float height, float scale) {
                   closePixelDrainPlayer();
                   activePixelDrainUrl = mediaUrl == null ? "" : mediaUrl;
                   activePixelDrainTitle = title == null || title.isEmpty() ? "Now Playing" : title;
+                  pixelDrainPausedByBackground = false;
+                  pixelDrainUserPaused = false;
                   updatePixelDrainBoundsOnUi(left, top, width, height, scale);
                   playPixelDrainNative(activePixelDrainUrl, activePixelDrainTitle);
               }
 
               private void closePixelDrainPlayer() {
-                  if (nativePixelDrainOverlay != null && fullscreenContainer != null) fullscreenContainer.removeView(nativePixelDrainOverlay);
-                  nativePixelDrainOverlay = null;
-                  if (nativePixelDrainView != null) nativePixelDrainView.setPlayer(null);
-                  if (nativePixelDrainPlayer != null) { nativePixelDrainPlayer.release(); nativePixelDrainPlayer = null; }
-                  nativePixelDrainView = null;
                   boolean wasFullscreen = pixelDrainFullscreen;
                   pixelDrainFullscreen = false;
+                  pixelDrainPausedByBackground = false;
+                  pixelDrainUserPaused = false;
+                  seekFeedbackHandler.removeCallbacksAndMessages(null);
+                  if (nativePixelDrainOverlay != null && fullscreenContainer != null) {
+                      fullscreenContainer.removeView(nativePixelDrainOverlay);
+                  }
+                  nativePixelDrainOverlay = null;
+                  centerPlayPauseBtn = null;
+                  volumeBtn = null;
+                  fullscreenBtn = null;
+                  moreBtn = null;
+                  seekFeedbackBadge = null;
+                  if (nativePixelDrainView != null) {
+                      nativePixelDrainView.setPlayer(null);
+                  }
+                  if (nativePixelDrainPlayer != null) {
+                      try {
+                          nativePixelDrainPlayer.stop();
+                          nativePixelDrainPlayer.release();
+                      } catch (Exception ignored) {}
+                      nativePixelDrainPlayer = null;
+                  }
+                  nativePixelDrainView = null;
                   if (wasFullscreen) {
-                      // Always restore the app's portrait layout when native playback closes.
+                      restoreSystemBarsFromFullscreen();
                       setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
                   }
-                  pixelDrainPreviousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
               }
 
               private void updatePixelDrainBoundsOnUi(float left, float top, float width, float height, float scale) {
-                  // WebView getBoundingClientRect() coordinates are CSS pixels.
-                  // Convert them once using Android density; do not add screen offsets
-                  // or devicePixelRatio again, otherwise the native surface is misplaced.
                   pixelDrainLeft = Math.max(0, dp(left));
                   pixelDrainTop = Math.max(0, dp(top));
                   pixelDrainWidth = Math.max(dp(180), dp(width));
                   pixelDrainHeight = Math.max(dp(100), dp(height));
                   if (nativePixelDrainOverlay != null && !pixelDrainFullscreen) {
                       FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(pixelDrainWidth, pixelDrainHeight);
-                      lp.leftMargin = pixelDrainLeft; lp.topMargin = pixelDrainTop;
+                      lp.leftMargin = pixelDrainLeft;
+                      lp.topMargin = pixelDrainTop;
                       nativePixelDrainOverlay.setLayoutParams(lp);
                   }
+              }
+
+              private void showSeekFeedback(String label, int gravity) {
+                  if (seekFeedbackBadge == null || nativePixelDrainOverlay == null) return;
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                      FrameLayout.LayoutParams.WRAP_CONTENT,
+                      FrameLayout.LayoutParams.WRAP_CONTENT,
+                      gravity | Gravity.CENTER_VERTICAL
+                  );
+                  lp.setMargins(dp(24), 0, dp(24), 0);
+                  seekFeedbackBadge.setLayoutParams(lp);
+                  seekFeedbackBadge.setText(label);
+                  seekFeedbackBadge.setVisibility(View.VISIBLE);
+                  seekFeedbackHandler.removeCallbacksAndMessages(null);
+                  seekFeedbackHandler.postDelayed(() -> {
+                      if (seekFeedbackBadge != null) seekFeedbackBadge.setVisibility(View.GONE);
+                  }, 550);
+              }
+
+              private void syncCenterPlayIcon() {
+                  if (centerPlayPauseBtn == null || nativePixelDrainPlayer == null) return;
+                  boolean playing = nativePixelDrainPlayer.isPlaying();
+                  centerPlayPauseBtn.setImageResource(
+                      playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play
+                  );
               }
 
               @androidx.media3.common.util.UnstableApi
               private void playPixelDrainNative(String mediaUrl, String title) {
                   if (mediaUrl == null || mediaUrl.trim().isEmpty() || fullscreenContainer == null) return;
-                  closePixelDrainPlayer();
                   String cleanUrl = mediaUrl.trim();
                   try {
                       Uri parsed = Uri.parse(cleanUrl);
-                      if (parsed.getQueryParameterNames().contains("download")) cleanUrl = parsed.buildUpon().clearQuery().build().toString();
+                      if (parsed.getQueryParameterNames().contains("download")) {
+                          cleanUrl = parsed.buildUpon().clearQuery().build().toString();
+                      }
                   } catch (Exception ignored) {}
+
                   HashMap<String, String> headers = new HashMap<>();
                   String userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36";
                   try {
@@ -364,119 +481,126 @@ jobs:
                       String host = parsed.getHost() == null ? "" : parsed.getHost();
                       if (host.endsWith("pixeldrain.dev") || host.endsWith("pixeldrain.com")) {
                           String origin = parsed.getScheme() + "://" + host;
-                          headers.put("Referer", origin + "/"); headers.put("Origin", origin);
+                          headers.put("Referer", origin + "/");
+                          headers.put("Origin", origin);
                       }
                   } catch (Exception ignored) {}
+
                   DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
-                      .setUserAgent(userAgent).setAllowCrossProtocolRedirects(true)
-                      .setConnectTimeoutMs(20000).setReadTimeoutMs(30000)
+                      .setUserAgent(userAgent)
+                      .setAllowCrossProtocolRedirects(true)
+                      .setConnectTimeoutMs(20000)
+                      .setReadTimeoutMs(30000)
                       .setDefaultRequestProperties(headers);
+
                   nativePixelDrainPlayer = new ExoPlayer.Builder(this)
-                      .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory)).build();
+                      .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
+                      .build();
+
                   nativePixelDrainView = new PlayerView(this);
                   nativePixelDrainView.setUseController(true);
+                  nativePixelDrainView.setControllerShowTimeoutMs(3200);
                   nativePixelDrainView.setControllerAutoShow(true);
                   nativePixelDrainView.setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS);
                   nativePixelDrainView.setBackgroundColor(Color.BLACK);
                   nativePixelDrainView.setPlayer(nativePixelDrainPlayer);
-                  // Keep the controller minimal: remove the built-in skip buttons.
+
                   nativePixelDrainView.post(() -> {
                       int[] hiddenIds = {
                           androidx.media3.ui.R.id.exo_rew,
                           androidx.media3.ui.R.id.exo_ffwd,
                           androidx.media3.ui.R.id.exo_prev,
-                          androidx.media3.ui.R.id.exo_next
+                          androidx.media3.ui.R.id.exo_next,
+                          androidx.media3.ui.R.id.exo_play_pause
                       };
                       for (int id : hiddenIds) {
                           View control = nativePixelDrainView.findViewById(id);
                           if (control != null) control.setVisibility(View.GONE);
                       }
                   });
-                  GestureDetector seekGesture = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
-                      @Override public boolean onDown(MotionEvent e) { return true; }
-                      @Override public boolean onDoubleTap(MotionEvent e) {
-                          if (nativePixelDrainPlayer == null || nativePixelDrainView == null) return false;
-                          long target = nativePixelDrainPlayer.getCurrentPosition() + (e.getX() < nativePixelDrainView.getWidth() / 2f ? -10000L : 10000L);
-                          long duration = nativePixelDrainPlayer.getDuration();
-                          if (target < 0) target = 0;
-                          if (duration > 0) target = Math.min(target, duration);
-                          nativePixelDrainPlayer.seekTo(target);
-                          nativePixelDrainView.showController();
-                          return true;
-                      }
-                  });
-                  nativePixelDrainView.setOnTouchListener((view, event) -> { seekGesture.onTouchEvent(event); return false; });
+
                   nativePixelDrainOverlay = new FrameLayout(this);
                   nativePixelDrainOverlay.setBackgroundColor(Color.BLACK);
                   nativePixelDrainOverlay.addView(nativePixelDrainView, new FrameLayout.LayoutParams(-1, -1));
 
-                  // Minimal controls matching the supplied reference: volume, fullscreen and overflow.
-                  ImageButton volume = new ImageButton(this);
-                  volume.setImageResource(android.R.drawable.ic_lock_silent_mode_off);
-                  volume.setBackgroundColor(Color.TRANSPARENT);
-                  FrameLayout.LayoutParams volumeLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.BOTTOM | Gravity.RIGHT);
-                  volumeLp.setMargins(0, 0, dp(94), dp(42));
-                  nativePixelDrainOverlay.addView(volume, volumeLp);
-                  volume.setOnClickListener(v -> {
-                      boolean muted = nativePixelDrainPlayer != null && nativePixelDrainPlayer.getVolume() > 0f;
-                      if (nativePixelDrainPlayer != null) nativePixelDrainPlayer.setVolume(muted ? 0f : 1f);
-                      volume.setImageResource(muted ? android.R.drawable.ic_lock_silent_mode : android.R.drawable.ic_lock_silent_mode_off);
+                  centerPlayPauseBtn = new ImageButton(this);
+                  centerPlayPauseBtn.setImageResource(android.R.drawable.ic_media_pause);
+                  centerPlayPauseBtn.setColorFilter(Color.WHITE);
+                  GradientDrawable centerBg = new GradientDrawable();
+                  centerBg.setShape(GradientDrawable.OVAL);
+                  centerBg.setColor(Color.argb(150, 16, 21, 34));
+                  centerPlayPauseBtn.setBackground(centerBg);
+                  centerPlayPauseBtn.setScaleType(ImageButton.ScaleType.CENTER_INSIDE);
+                  centerPlayPauseBtn.setPadding(dp(14), dp(14), dp(14), dp(14));
+                  FrameLayout.LayoutParams centerLp = new FrameLayout.LayoutParams(dp(64), dp(64), Gravity.CENTER);
+                  nativePixelDrainOverlay.addView(centerPlayPauseBtn, centerLp);
+                  centerPlayPauseBtn.setOnClickListener(v -> {
+                      if (nativePixelDrainPlayer == null) return;
+                      if (nativePixelDrainPlayer.isPlaying()) {
+                          pixelDrainUserPaused = true;
+                          nativePixelDrainPlayer.pause();
+                      } else {
+                          pixelDrainUserPaused = false;
+                          if (nativePixelDrainPlayer.getPlaybackState() == Player.STATE_ENDED) {
+                              nativePixelDrainPlayer.seekTo(0);
+                          }
+                          nativePixelDrainPlayer.play();
+                      }
+                      syncCenterPlayIcon();
+                      if (nativePixelDrainView != null) nativePixelDrainView.showController();
                   });
 
-                  Button fullscreen = new Button(this);
-                  fullscreen.setText("⛶");
-                  fullscreen.setTextColor(Color.WHITE);
-                  fullscreen.setTextSize(25);
-                  fullscreen.setPadding(0, 0, 0, 0);
-                  fullscreen.setBackgroundColor(Color.TRANSPARENT);
-                  FrameLayout.LayoutParams fullLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.BOTTOM | Gravity.RIGHT);
-                  fullLp.setMargins(0, 0, dp(48), dp(42));
-                  nativePixelDrainOverlay.addView(fullscreen, fullLp);
-                  ImageButton closeFullscreen = new ImageButton(this);
-                  closeFullscreen.setImageResource(android.R.drawable.ic_menu_close_clear_cancel);
-                  closeFullscreen.setBackgroundColor(Color.TRANSPARENT);
-                  FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP | Gravity.RIGHT);
-                  closeLp.setMargins(0, dp(8), dp(8), 0);
-                  nativePixelDrainOverlay.addView(closeFullscreen, closeLp);
-                  closeFullscreen.setVisibility(View.GONE);
-                  closeFullscreen.setOnClickListener(v -> {
-                      if (webView != null) webView.evaluateJavascript("closeDetail()", null);
-                      else closePixelDrainPlayer();
+                  volumeBtn = new ImageButton(this);
+                  volumeBtn.setImageResource(android.R.drawable.ic_lock_silent_mode_off);
+                  volumeBtn.setColorFilter(Color.WHITE);
+                  volumeBtn.setBackgroundColor(Color.TRANSPARENT);
+                  FrameLayout.LayoutParams volumeLp = new FrameLayout.LayoutParams(dp(38), dp(38), Gravity.BOTTOM | Gravity.RIGHT);
+                  volumeLp.setMargins(0, 0, dp(90), dp(4));
+                  nativePixelDrainOverlay.addView(volumeBtn, volumeLp);
+                  volumeBtn.setOnClickListener(v -> {
+                      if (nativePixelDrainPlayer == null) return;
+                      boolean isMuted = nativePixelDrainPlayer.getVolume() <= 0.01f;
+                      nativePixelDrainPlayer.setVolume(isMuted ? 1f : 0f);
+                      volumeBtn.setImageResource(
+                          isMuted ? android.R.drawable.ic_lock_silent_mode_off : android.R.drawable.ic_lock_silent_mode
+                      );
                   });
 
-                  fullscreen.setOnClickListener(v -> {
+                  fullscreenBtn = new ImageButton(this);
+                  fullscreenBtn.setImageResource(android.R.drawable.ic_menu_crop);
+                  fullscreenBtn.setColorFilter(Color.WHITE);
+                  fullscreenBtn.setBackgroundColor(Color.TRANSPARENT);
+                  FrameLayout.LayoutParams fullLp = new FrameLayout.LayoutParams(dp(38), dp(38), Gravity.BOTTOM | Gravity.RIGHT);
+                  fullLp.setMargins(0, 0, dp(48), dp(4));
+                  nativePixelDrainOverlay.addView(fullscreenBtn, fullLp);
+                  fullscreenBtn.setOnClickListener(v -> {
                       if (!pixelDrainFullscreen) {
-                          pixelDrainPreviousOrientation = getRequestedOrientation();
                           pixelDrainFullscreen = true;
-                          closeFullscreen.setVisibility(View.VISIBLE);
+                          fullscreenBtn.setImageResource(android.R.drawable.ic_menu_close_clear_cancel);
+                          applyFullscreenSystemBars();
                           setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
                           nativePixelDrainOverlay.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
                       } else {
-                          pixelDrainFullscreen = false;
-                          closeFullscreen.setVisibility(View.GONE);
-                          // PK Movies returns to its normal portrait layout after leaving fullscreen.
-                          setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
-                          pixelDrainPreviousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
-                          FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(pixelDrainWidth, pixelDrainHeight);
-                          lp.leftMargin = pixelDrainLeft; lp.topMargin = pixelDrainTop;
-                          nativePixelDrainOverlay.setLayoutParams(lp);
+                          exitPixelDrainFullscreenOnly();
                       }
                   });
 
-                  ImageButton more = new ImageButton(this);
-                  more.setImageResource(android.R.drawable.ic_menu_more);
-                  more.setBackgroundColor(Color.TRANSPARENT);
-                  FrameLayout.LayoutParams moreLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.BOTTOM | Gravity.RIGHT);
-                  moreLp.setMargins(0, 0, dp(2), dp(42));
-                  nativePixelDrainOverlay.addView(more, moreLp);
-                  more.setOnClickListener(v -> {
-                      android.widget.PopupMenu popup = new android.widget.PopupMenu(this, more);
-                      popup.getMenu().add("Playback speed").setOnMenuItemClickListener(item -> {
-                          android.widget.PopupMenu speeds = new android.widget.PopupMenu(this, more);
-                          for (float rate : new float[]{0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f}) {
+                  moreBtn = new ImageButton(this);
+                  moreBtn.setImageResource(android.R.drawable.ic_menu_more);
+                  moreBtn.setColorFilter(Color.WHITE);
+                  moreBtn.setBackgroundColor(Color.TRANSPARENT);
+                  FrameLayout.LayoutParams moreLp = new FrameLayout.LayoutParams(dp(38), dp(38), Gravity.BOTTOM | Gravity.RIGHT);
+                  moreLp.setMargins(0, 0, dp(6), dp(4));
+                  nativePixelDrainOverlay.addView(moreBtn, moreLp);
+                  moreBtn.setOnClickListener(v -> {
+                      android.widget.PopupMenu popup = new android.widget.PopupMenu(this, moreBtn);
+                      popup.getMenu().add("Playback Speed").setOnMenuItemClickListener(item -> {
+                          android.widget.PopupMenu speeds = new android.widget.PopupMenu(this, moreBtn);
+                          for (float rate : new float[]{0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f}) {
                               speeds.getMenu().add(rate + "×").setOnMenuItemClickListener(speedItem -> {
-                                  if (nativePixelDrainPlayer != null)
+                                  if (nativePixelDrainPlayer != null) {
                                       nativePixelDrainPlayer.setPlaybackSpeed(rate);
+                                  }
                                   return true;
                               });
                           }
@@ -486,13 +610,84 @@ jobs:
                       popup.show();
                   });
 
+                  seekFeedbackBadge = new TextView(this);
+                  seekFeedbackBadge.setTextColor(Color.WHITE);
+                  seekFeedbackBadge.setTextSize(15f);
+                  GradientDrawable badgeBg = new GradientDrawable();
+                  badgeBg.setCornerRadius(dp(20));
+                  badgeBg.setColor(Color.argb(190, 20, 26, 40));
+                  seekFeedbackBadge.setBackground(badgeBg);
+                  seekFeedbackBadge.setPadding(dp(16), dp(8), dp(16), dp(8));
+                  seekFeedbackBadge.setVisibility(View.GONE);
+                  nativePixelDrainOverlay.addView(seekFeedbackBadge);
+
+                  nativePixelDrainPlayer.addListener(new Player.Listener() {
+                      @Override
+                      public void onIsPlayingChanged(boolean isPlaying) {
+                          syncCenterPlayIcon();
+                          if (centerPlayPauseBtn != null) {
+                              centerPlayPauseBtn.setVisibility(isPlaying ? View.GONE : View.VISIBLE);
+                          }
+                      }
+                  });
+
+                  final boolean[] controlsVisible = {true};
+                  GestureDetector seekGesture = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+                      @Override
+                      public boolean onDown(MotionEvent e) {
+                          return true;
+                      }
+
+                      @Override
+                      public boolean onSingleTapConfirmed(MotionEvent e) {
+                          if (nativePixelDrainView == null) return false;
+                          controlsVisible[0] = !controlsVisible[0];
+                          if (controlsVisible[0]) {
+                              nativePixelDrainView.showController();
+                              if (centerPlayPauseBtn != null) centerPlayPauseBtn.setVisibility(View.VISIBLE);
+                              if (volumeBtn != null) volumeBtn.setVisibility(View.VISIBLE);
+                              if (fullscreenBtn != null) fullscreenBtn.setVisibility(View.VISIBLE);
+                              if (moreBtn != null) moreBtn.setVisibility(View.VISIBLE);
+                          } else {
+                              nativePixelDrainView.hideController();
+                              if (centerPlayPauseBtn != null) centerPlayPauseBtn.setVisibility(View.GONE);
+                              if (volumeBtn != null) volumeBtn.setVisibility(View.GONE);
+                              if (fullscreenBtn != null) fullscreenBtn.setVisibility(View.GONE);
+                              if (moreBtn != null) moreBtn.setVisibility(View.GONE);
+                          }
+                          return true;
+                      }
+
+                      @Override
+                      public boolean onDoubleTap(MotionEvent e) {
+                          if (nativePixelDrainPlayer == null || nativePixelDrainView == null) return false;
+                          boolean isLeft = e.getX() < nativePixelDrainView.getWidth() / 2f;
+                          long delta = isLeft ? -10000L : 10000L;
+                          long target = nativePixelDrainPlayer.getCurrentPosition() + delta;
+                          long duration = nativePixelDrainPlayer.getDuration();
+                          if (target < 0) target = 0;
+                          if (duration > 0) target = Math.min(target, duration);
+                          nativePixelDrainPlayer.seekTo(target);
+                          showSeekFeedback(isLeft ? "-10s" : "+10s", isLeft ? Gravity.LEFT : Gravity.RIGHT);
+                          return true;
+                      }
+                  });
+
+                  nativePixelDrainView.setOnTouchListener((view, event) -> {
+                      seekGesture.onTouchEvent(event);
+                      return false;
+                  });
+
                   FrameLayout.LayoutParams overlayLp = new FrameLayout.LayoutParams(pixelDrainWidth, pixelDrainHeight);
-                  overlayLp.leftMargin = pixelDrainLeft; overlayLp.topMargin = pixelDrainTop;
+                  overlayLp.leftMargin = pixelDrainLeft;
+                  overlayLp.topMargin = pixelDrainTop;
                   fullscreenContainer.addView(nativePixelDrainOverlay, overlayLp);
                   nativePixelDrainOverlay.bringToFront();
+
                   nativePixelDrainPlayer.setMediaItem(MediaItem.fromUri(cleanUrl));
                   nativePixelDrainPlayer.prepare();
                   nativePixelDrainPlayer.play();
+                  syncCenterPlayIcon();
               }
 
               @Override
@@ -536,16 +731,7 @@ jobs:
                           setContentView(fullscreenContainer);
 
                           setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-                          Window w = getWindow();
-                          w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-                          w.getDecorView().setSystemUiVisibility(
-                              View.SYSTEM_UI_FLAG_FULLSCREEN
-                              | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                              | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                              | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                              | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                              | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                          );
+                          applyFullscreenSystemBars();
                       }
 
                       @Override
@@ -560,6 +746,34 @@ jobs:
                       webView.restoreState(savedInstanceState);
                   } else {
                       webView.loadUrl("https://movieshub32.github.io/Pk-Movies/");
+                  }
+              }
+
+              @Override
+              protected void onPause() {
+                  super.onPause();
+                  handleBackgroundPause();
+                  if (webView != null) {
+                      webView.onPause();
+                  }
+              }
+
+              @Override
+              protected void onStop() {
+                  super.onStop();
+                  handleBackgroundPause();
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (webView != null) {
+                      webView.onResume();
+                  }
+                  if (nativePixelDrainPlayer != null && pixelDrainPausedByBackground && !pixelDrainUserPaused) {
+                      pixelDrainPausedByBackground = false;
+                      nativePixelDrainPlayer.play();
+                      syncCenterPlayIcon();
                   }
               }
 
@@ -841,8 +1055,7 @@ jobs:
                       fullscreenCallback.onCustomViewHidden();
                       fullscreenCallback = null;
                   }
-                  getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
-                  getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+                  restoreSystemBarsFromFullscreen();
                   setRequestedOrientation(previousOrientation);
                   setContentView(fullscreenContainer);
                   webView.setVisibility(View.VISIBLE);
@@ -852,8 +1065,11 @@ jobs:
               public void onBackPressed() {
                   if (fullscreenView != null) {
                       exitFullscreen();
+                  } else if (pixelDrainFullscreen) {
+                      exitPixelDrainFullscreenOnly();
                   } else if (nativePixelDrainOverlay != null) {
                       closePixelDrainPlayer();
+                      if (webView != null) webView.evaluateJavascript("closeDetail()", null);
                   } else if (webView != null && webView.canGoBack()) {
                       webView.goBack();
                   } else {
