@@ -155,8 +155,8 @@ jobs:
                   applicationId "pk.movies.viewer.web"
                   minSdk 23
                   targetSdk 28
-                  versionCode 5
-                  versionName "1.4"
+                  versionCode 6
+                  versionName "1.5"
               }
           }
           EOF2
@@ -722,7 +722,16 @@ jobs:
                   s.setSupportZoom(false);
                   s.setBuiltInZoomControls(false);
 
-                  webView.setWebViewClient(new WebViewClient());
+                  webView.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public void onReceivedError(WebView view, android.webkit.WebResourceRequest request, android.webkit.WebResourceError error) {
+                          super.onReceivedError(view, request, error);
+                          if (request != null && request.isForMainFrame()) {
+                              String offlinePage = "<!doctype html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><meta name='color-scheme' content='dark'><style>*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:28px;background:#0b0d14;color:#eef2fb;font-family:Arial,sans-serif;text-align:center}.card{max-width:360px}.symbol{font-size:54px;margin-bottom:18px;color:#91a8ff}h2{font-size:22px;margin:0 0 12px}p{font-size:15px;line-height:1.6;color:#aab5c9;margin:0 0 24px}button{border:0;border-radius:9px;padding:13px 28px;background:#718cff;color:white;font-size:15px;font-weight:bold}</style></head><body><div class='card'><div class='symbol'>⌁</div><h2>No Internet Connection</h2><p>Please turn on your internet connection and try again.</p><button onclick='location.reload()'>TRY AGAIN</button></div></body></html>";
+                              view.loadDataWithBaseURL("https://movieshub32.github.io/Pk-Movies/", offlinePage, "text/html", "UTF-8", null);
+                          }
+                      }
+                  });
                   webView.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
                   webView.setWebChromeClient(new WebChromeClient() {
                       @Override
