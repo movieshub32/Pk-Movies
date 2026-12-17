@@ -324,11 +324,13 @@ jobs:
                   if (nativePixelDrainView != null) nativePixelDrainView.setPlayer(null);
                   if (nativePixelDrainPlayer != null) { nativePixelDrainPlayer.release(); nativePixelDrainPlayer = null; }
                   nativePixelDrainView = null;
+                  boolean wasFullscreen = pixelDrainFullscreen;
                   pixelDrainFullscreen = false;
-                  if (pixelDrainPreviousOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
-                      setRequestedOrientation(pixelDrainPreviousOrientation);
-                      pixelDrainPreviousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+                  if (wasFullscreen) {
+                      // Always restore the app's portrait layout when native playback closes.
+                      setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
                   }
+                  pixelDrainPreviousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
               }
 
               private void updatePixelDrainBoundsOnUi(float left, float top, float width, float height, float scale) {
@@ -430,18 +432,31 @@ jobs:
                   FrameLayout.LayoutParams fullLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.BOTTOM | Gravity.RIGHT);
                   fullLp.setMargins(0, 0, dp(48), dp(42));
                   nativePixelDrainOverlay.addView(fullscreen, fullLp);
+                  ImageButton closeFullscreen = new ImageButton(this);
+                  closeFullscreen.setImageResource(android.R.drawable.ic_menu_close_clear_cancel);
+                  closeFullscreen.setBackgroundColor(Color.TRANSPARENT);
+                  FrameLayout.LayoutParams closeLp = new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP | Gravity.RIGHT);
+                  closeLp.setMargins(0, dp(8), dp(8), 0);
+                  nativePixelDrainOverlay.addView(closeFullscreen, closeLp);
+                  closeFullscreen.setVisibility(View.GONE);
+                  closeFullscreen.setOnClickListener(v -> {
+                      if (webView != null) webView.evaluateJavascript("closeDetail()", null);
+                      else closePixelDrainPlayer();
+                  });
+
                   fullscreen.setOnClickListener(v -> {
                       if (!pixelDrainFullscreen) {
                           pixelDrainPreviousOrientation = getRequestedOrientation();
                           pixelDrainFullscreen = true;
+                          closeFullscreen.setVisibility(View.VISIBLE);
                           setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
                           nativePixelDrainOverlay.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
                       } else {
                           pixelDrainFullscreen = false;
-                          if (pixelDrainPreviousOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
-                              setRequestedOrientation(pixelDrainPreviousOrientation);
-                              pixelDrainPreviousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
-                          }
+                          closeFullscreen.setVisibility(View.GONE);
+                          // PK Movies returns to its normal portrait layout after leaving fullscreen.
+                          setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                          pixelDrainPreviousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
                           FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(pixelDrainWidth, pixelDrainHeight);
                           lp.leftMargin = pixelDrainLeft; lp.topMargin = pixelDrainTop;
                           nativePixelDrainOverlay.setLayoutParams(lp);
