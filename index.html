@@ -106,6 +106,46 @@ const grid = document.getElementById("movieGrid"); const spinner = document.getE
 let allContent = []; let popularContent = []; let filteredMovies = []; let currentFilterType = 'all'; let currentPage = 1; const MOVIES_PER_PAGE = 26;
 let currentDetailData = null; let currentDetailMovieKey = null; let currentPlaybackID = null; let currentActiveDownloadUrl = null; let currentActiveDownloadTitle = null; let directNext = null, blobAbort = null, blobUrl = null, playBumped = false;
 let pixelDrainActive = false;
+let categoryCache = null;
+let categoryCacheTime = 0;
+let categoryLoadPromise = null;
+const CATEGORY_CACHE_KEY = 'pkm_categories_cache_v1';
+function readCategoryCache() {
+  if (Array.isArray(categoryCache)) return categoryCache;
+  try {
+    const saved = JSON.parse(localStorage.getItem(CATEGORY_CACHE_KEY) || 'null');
+    if (saved && Array.isArray(saved.items)) { categoryCache = saved.items; categoryCacheTime = Number(saved.time) || 0; return categoryCache; }
+  } catch (e) {}
+  return null;
+}
+function renderCategoryItems(items) {
+  const list = document.getElementById('categoryListOverlay');
+  if (!list) return;
+  list.innerHTML = '';
+  if (!items || !items.length) { list.textContent = 'No categories found.'; return; }
+  const fragment = document.createDocumentFragment();
+  items.forEach(name => {
+    const div = document.createElement('div');
+    div.className = 'category-btn-item';
+    div.textContent = name;
+    div.onclick = () => { handleNavClick(name, null); closeCategoriesOverlay(); };
+    fragment.appendChild(div);
+  });
+  list.appendChild(fragment);
+}
+function refreshCategoryCache() {
+  if (!database || categoryLoadPromise) return categoryLoadPromise;
+  categoryLoadPromise = database.ref('categories').once('value').then(snap => {
+    const items = [];
+    snap.forEach(c => { const value = c.val(); if (value != null && String(value).trim()) items.push(String(value)); });
+    categoryCache = items;
+    categoryCacheTime = Date.now();
+    try { localStorage.setItem(CATEGORY_CACHE_KEY, JSON.stringify({ items, time: categoryCacheTime })); } catch (e) {}
+    renderCategoryItems(items);
+    return items;
+  }).catch(err => { console.warn('Categories could not be refreshed', err); return categoryCache || []; }).finally(() => { categoryLoadPromise = null; });
+  return categoryLoadPromise;
+}
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const tsOf = v => v.updatedAt || v.addedAt || 0; const byNewest = (a, b) => (tsOf(b) - tsOf(a)) || (a.key < b.key ? 1 : (a.key > b.key ? -1 : 0)); const popOrder = (a, b) => ((b.updatedAt || 0) - (a.updatedAt || 0)) || (a.key < b.key ? 1 : (a.key > b.key ? -1 : 0)); let lastRenderSig = ''; let liveLoaded = false; let hasCache = false; let refreshTimer = null, saveTimer = null; const CACHE_KEY = 'pkm_cache_v1';
 function initFirebase() { if (typeof firebase === 'undefined') return false; try { firebase.initializeApp(firebaseConfig); database = firebase.database(); return true; } catch (e) { console.log(e); return false; } }
@@ -299,7 +339,21 @@ function openRequestModal() { openLayer('req'); document.getElementById("request
 function submitRequest() { const type = document.getElementById("reqType").value; const name = document.getElementById("reqName").value.trim(); if(!name) return alert("Please enter a name"); if (!database) return alert("Please wait a moment and try again."); database.ref('requests').push({ type, name, timestamp: Date.now() }).then(() => { alert("Request sent!"); closeRequestModal(); }); }
 function toggleFavorite(key) { let favs = JSON.parse(localStorage.getItem('favs') || '[]'); const wasFav = favs.includes(key); favs = wasFav ? favs.filter(k => k !== key) : [...favs, key]; if (!wasFav) { const fm = [...allContent, ...popularContent].find(m => m.key === key); if (fm) bumpInterest(fm, 4, false); } localStorage.setItem('favs', JSON.stringify(favs)); updateFavBtnState(key); }
 function updateFavBtnState(key) { const favs = JSON.parse(localStorage.getItem('favs') || '[]'); const btn = document.getElementById("favoriteBtn"); btn.innerText = favs.includes(key) ? "Saved to Favorites" : "Add to Favorites"; btn.style.background = favs.includes(key) ? "linear-gradient(135deg,#33d17a,#1fae5e)" : "linear-gradient(135deg,#ff3d77,#ff5b3d)"; }
-function showCategoriesOverlay() { if (!database) return alert("Loading, please try again in a moment."); openLayer('cat'); document.getElementById("categoriesOverlay").style.display = 'flex'; const list = document.getElementById("categoryListOverlay"); database.ref('categories').once('value', snap => { list.innerHTML = ''; snap.forEach(c => { const div = document.createElement("div"); div.className = "category-btn-item"; div.innerText = c.val(); div.onclick = () => { handleNavClick(c.val(), null); closeCategoriesOverlay(); }; list.appendChild(div); }); }); }
+function showCategoriesOverlay() {
+  openLayer('cat');
+  const overlay = document.getElementById('categoriesOverlay');
+  const list = document.getElementById('categoryListOverlay');
+  overlay.style.display = 'flex';
+  const cached = readCategoryCache();
+  if (cached && cached.length) renderCategoryItems(cached);
+  else list.textContent = 'Loading categories...';
+  if (database) {
+    const cacheIsFresh = cached && categoryCacheTime && (Date.now() - categoryCacheTime < 10 * 60 * 1000);
+    if (!cacheIsFresh) refreshCategoryCache();
+  } else if (!cached) {
+    list.textContent = 'Categories are not available yet. Please try again.';
+  }
+}
 function closeCategoriesOverlay(silent) { document.getElementById("categoriesOverlay").style.display = 'none'; if (!silent) closeLayerHistory('cat'); }
 let pendingActionConfirm=null;
 function showActionConfirm(message,onYes){const layer=document.getElementById('actionConfirm');const messageEl=document.getElementById('confirmMessage');if(!layer||!messageEl){alert(message);return false;}if(layer.parentElement!==document.body)document.body.appendChild(layer);messageEl.textContent=message;pendingActionConfirm=typeof onYes==='function'?onYes:null;layer.style.setProperty('position','fixed','important');layer.style.setProperty('inset','0','important');layer.style.setProperty('z-index','2147483647','important');layer.style.setProperty('display','flex','important');layer.style.setProperty('visibility','visible','important');layer.style.setProperty('opacity','1','important');return true;}
