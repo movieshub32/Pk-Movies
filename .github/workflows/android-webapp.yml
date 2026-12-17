@@ -231,6 +231,7 @@ jobs:
           import android.view.Gravity;
           import android.view.WindowManager;
           import android.widget.Button;
+          import android.widget.ImageButton;
           import android.widget.FrameLayout;
           import android.widget.LinearLayout;
           import android.widget.TextView;
@@ -271,12 +272,14 @@ jobs:
               private View fullscreenView;
               private WebChromeClient.CustomViewCallback fullscreenCallback;
               private int previousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
-              private Dialog pixelDrainDialog;
-              private WebView pixelDrainWebView;
-              private Dialog nativePixelDrainDialog;
+              private FrameLayout nativePixelDrainOverlay;
+              private PlayerView nativePixelDrainView;
               private ExoPlayer nativePixelDrainPlayer;
               private String activePixelDrainUrl = "";
               private String activePixelDrainTitle = "Now Playing";
+              private int pixelDrainLeft, pixelDrainTop, pixelDrainWidth, pixelDrainHeight;
+              private boolean pixelDrainFullscreen = false;
+              private int pixelDrainPreviousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
 
               private int dp(float value) {
                   return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
@@ -284,14 +287,15 @@ jobs:
 
               private final class AndroidBridge {
                   @JavascriptInterface
-                  public void playPixelDrain(String mediaUrl, String title, String html) {
-                      runOnUiThread(() -> showPixelDrainPlayer(mediaUrl, title, html));
+                  public void playPixelDrain(String mediaUrl, String title, String html, float left, float top, float width, float height) {
+                      runOnUiThread(() -> showPixelDrainPlayer(mediaUrl, title, left, top, width, height));
                   }
-
                   @JavascriptInterface
-                  public void openNative() { runOnUiThread(() -> playPixelDrainNative(activePixelDrainUrl, activePixelDrainTitle)); }
+                  public void updatePixelDrainBounds(float left, float top, float width, float height) {
+                      runOnUiThread(() -> updatePixelDrainBoundsOnUi(left, top, width, height));
+                  }
                   @JavascriptInterface
-                  public void closePixelDrain() { runOnUiThread(() -> { closeNativePixelDrainPlayer(); closePixelDrainPlayer(); }); }
+                  public void closePixelDrain() { runOnUiThread(() -> closePixelDrainPlayer()); }
                   @JavascriptInterface
                   public void downloadVideo(String mediaUrl, String title) {
                       runOnUiThread(() -> startNativeDownload(mediaUrl, title));
@@ -304,139 +308,128 @@ jobs:
                   @JavascriptInterface public void playDownloaded(String uri) { runOnUiThread(() -> playNativeDownloaded(uri)); }
               }
 
-              private void showPixelDrainPlayer(String mediaUrl, String title, String html) {
+              private void showPixelDrainPlayer(String mediaUrl, String title, float left, float top, float width, float height) {
                   closePixelDrainPlayer();
                   activePixelDrainUrl = mediaUrl == null ? "" : mediaUrl;
                   activePixelDrainTitle = title == null || title.isEmpty() ? "Now Playing" : title;
-                  Dialog dialog = new Dialog(this);
-                  LinearLayout panel = new LinearLayout(this);
-                  panel.setOrientation(LinearLayout.VERTICAL);
-                  panel.setBackgroundColor(Color.BLACK);
-
-                  LinearLayout header = new LinearLayout(this);
-                  header.setGravity(Gravity.CENTER_VERTICAL);
-                  header.setPadding(dp(14), 0, dp(8), 0);
-                  header.setBackgroundColor(Color.rgb(16, 21, 34));
-                  TextView heading = new TextView(this);
-                  heading.setText(title == null || title.isEmpty() ? "Now Playing" : title);
-                  heading.setTextColor(Color.WHITE);
-                  heading.setTextSize(14);
-                  heading.setSingleLine(true);
-                  heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                  header.addView(heading, new LinearLayout.LayoutParams(0, dp(40), 1));
-                  Button close = new Button(this);
-                  close.setText("Close");
-                  close.setTextSize(12);
-                  close.setAllCaps(false);
-                  close.setOnClickListener(v -> dialog.dismiss());
-                  header.addView(close, new LinearLayout.LayoutParams(dp(76), dp(38)));
-
-                  WebView playerWeb = new WebView(this);
-                  playerWeb.setBackgroundColor(Color.BLACK);
-                  WebSettings settings = playerWeb.getSettings();
-                  settings.setJavaScriptEnabled(true);
-                  settings.setDomStorageEnabled(true);
-                  settings.setMediaPlaybackRequiresUserGesture(false);
-                  settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
-                  CookieManager.getInstance().setAcceptCookie(true);
-                  CookieManager.getInstance().setAcceptThirdPartyCookies(playerWeb, true);
-                  playerWeb.setWebViewClient(new WebViewClient());
-                  playerWeb.setWebChromeClient(new WebChromeClient());
-                  playerWeb.addJavascriptInterface(new AndroidBridge(), "AndroidBridge");
-                  panel.addView(header, new LinearLayout.LayoutParams(-1, dp(42)));
-                  panel.addView(playerWeb, new LinearLayout.LayoutParams(-1, dp(218)));
-                  dialog.setContentView(panel);
-                  dialog.setOnDismissListener(d -> {
-                      if (pixelDrainWebView == playerWeb) pixelDrainWebView = null;
-                      playerWeb.stopLoading();
-                      playerWeb.loadUrl("about:blank");
-                      playerWeb.destroy();
-                      if (pixelDrainDialog == dialog) pixelDrainDialog = null;
-                  });
-                  dialog.show();
-                  if (dialog.getWindow() != null) {
-                      dialog.getWindow().setBackgroundDrawableResource(android.R.color.black);
-                      dialog.getWindow().setLayout(-1, dp(260));
-                      dialog.getWindow().setGravity(Gravity.TOP);
-                      dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
-                      WindowManager.LayoutParams lp = dialog.getWindow().getAttributes();
-                      lp.dimAmount = 0.0f;
-                      dialog.getWindow().setAttributes(lp);
-                  }
-                  pixelDrainDialog = dialog;
-                  pixelDrainWebView = playerWeb;
-                  playerWeb.loadDataWithBaseURL(mediaUrl, html, "text/html", "UTF-8", null);
+                  updatePixelDrainBoundsOnUi(left, top, width, height);
+                  playPixelDrainNative(activePixelDrainUrl, activePixelDrainTitle);
               }
 
               private void closePixelDrainPlayer() {
-                  if (pixelDrainDialog != null && pixelDrainDialog.isShowing()) pixelDrainDialog.dismiss();
+                  if (nativePixelDrainOverlay != null && fullscreenContainer != null) fullscreenContainer.removeView(nativePixelDrainOverlay);
+                  nativePixelDrainOverlay = null;
+                  if (nativePixelDrainView != null) nativePixelDrainView.setPlayer(null);
+                  if (nativePixelDrainPlayer != null) { nativePixelDrainPlayer.release(); nativePixelDrainPlayer = null; }
+                  nativePixelDrainView = null;
+                  pixelDrainFullscreen = false;
+                  if (pixelDrainPreviousOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                      setRequestedOrientation(pixelDrainPreviousOrientation);
+                      pixelDrainPreviousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+                  }
               }
 
+              private void updatePixelDrainBoundsOnUi(float left, float top, float width, float height) {
+                  pixelDrainLeft = Math.max(0, dp(left));
+                  pixelDrainTop = Math.max(0, dp(top));
+                  pixelDrainWidth = Math.max(dp(180), dp(width));
+                  pixelDrainHeight = Math.max(dp(180), dp(height));
+                  if (nativePixelDrainOverlay != null && !pixelDrainFullscreen) {
+                      FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(pixelDrainWidth, pixelDrainHeight);
+                      lp.leftMargin = pixelDrainLeft; lp.topMargin = pixelDrainTop;
+                      nativePixelDrainOverlay.setLayoutParams(lp);
+                  }
+              }
 
               @androidx.media3.common.util.UnstableApi
               private void playPixelDrainNative(String mediaUrl, String title) {
-                  if (mediaUrl == null || mediaUrl.trim().isEmpty()) return;
-                  closeNativePixelDrainPlayer();
+                  if (mediaUrl == null || mediaUrl.trim().isEmpty() || fullscreenContainer == null) return;
+                  closePixelDrainPlayer();
                   String cleanUrl = mediaUrl.trim();
                   try {
                       Uri parsed = Uri.parse(cleanUrl);
-                      if (parsed.getQueryParameterNames().contains("download")) {
-                          cleanUrl = parsed.buildUpon().clearQuery().build().toString();
-                      }
+                      if (parsed.getQueryParameterNames().contains("download")) cleanUrl = parsed.buildUpon().clearQuery().build().toString();
                   } catch (Exception ignored) {}
-
                   HashMap<String, String> headers = new HashMap<>();
-                  headers.put("User-Agent", "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36");
+                  String userAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36";
                   try {
                       Uri parsed = Uri.parse(cleanUrl);
                       String host = parsed.getHost() == null ? "" : parsed.getHost();
                       if (host.endsWith("pixeldrain.dev") || host.endsWith("pixeldrain.com")) {
                           String origin = parsed.getScheme() + "://" + host;
-                          headers.put("Referer", origin + "/");
-                          headers.put("Origin", origin);
+                          headers.put("Referer", origin + "/"); headers.put("Origin", origin);
                       }
                   } catch (Exception ignored) {}
-
                   DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
-                      .setUserAgent(headers.remove("User-Agent"))
-                      .setAllowCrossProtocolRedirects(true)
-                      .setConnectTimeoutMs(20000)
-                      .setReadTimeoutMs(30000)
+                      .setUserAgent(userAgent).setAllowCrossProtocolRedirects(true)
+                      .setConnectTimeoutMs(20000).setReadTimeoutMs(30000)
                       .setDefaultRequestProperties(headers);
-                  ExoPlayer player = new ExoPlayer.Builder(this)
-                      .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory))
-                      .build();
-                  PlayerView playerView = new PlayerView(this);
-                  playerView.setUseController(true);
-                  playerView.setPlayer(player);
-                  playerView.setBackgroundColor(Color.BLACK);
-                  Dialog dialog = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
-                  dialog.setContentView(playerView);
-                  dialog.setOnDismissListener(d -> {
-                      if (nativePixelDrainPlayer == player) nativePixelDrainPlayer = null;
-                      playerView.setPlayer(null);
-                      player.release();
-                      if (nativePixelDrainDialog == dialog) nativePixelDrainDialog = null;
-                  });
-                  nativePixelDrainPlayer = player;
-                  nativePixelDrainDialog = dialog;
-                  dialog.show();
-                  if (dialog.getWindow() != null) {
-                      dialog.getWindow().setLayout(-1, -1);
-                      dialog.getWindow().setBackgroundDrawableResource(android.R.color.black);
-                  }
-                  player.setMediaItem(MediaItem.fromUri(cleanUrl));
-                  player.prepare();
-                  player.play();
-              }
+                  nativePixelDrainPlayer = new ExoPlayer.Builder(this)
+                      .setMediaSourceFactory(new DefaultMediaSourceFactory(httpFactory)).build();
+                  nativePixelDrainView = new PlayerView(this);
+                  nativePixelDrainView.setUseController(true);
+                  nativePixelDrainView.setControllerAutoShow(true);
+                  nativePixelDrainView.setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS);
+                  nativePixelDrainView.setBackgroundColor(Color.BLACK);
+                  nativePixelDrainView.setPlayer(nativePixelDrainPlayer);
+                  nativePixelDrainOverlay = new FrameLayout(this);
+                  nativePixelDrainOverlay.setBackgroundColor(Color.BLACK);
+                  nativePixelDrainOverlay.addView(nativePixelDrainView, new FrameLayout.LayoutParams(-1, -1));
 
-              private void closeNativePixelDrainPlayer() {
-                  if (nativePixelDrainDialog != null && nativePixelDrainDialog.isShowing()) {
-                      nativePixelDrainDialog.dismiss();
-                  } else if (nativePixelDrainPlayer != null) {
-                      nativePixelDrainPlayer.release();
-                      nativePixelDrainPlayer = null;
-                  }
+                  ImageButton rotate = new ImageButton(this);
+                  rotate.setImageResource(android.R.drawable.ic_menu_rotate);
+                  rotate.setBackgroundColor(Color.TRANSPARENT);
+                  FrameLayout.LayoutParams rotateLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.TOP | Gravity.RIGHT);
+                  rotateLp.setMargins(0, dp(6), dp(8), 0);
+                  nativePixelDrainOverlay.addView(rotate, rotateLp);
+                  rotate.setOnClickListener(v -> {
+                      if (getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE)
+                          setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                      else setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                  });
+
+                  ImageButton volume = new ImageButton(this);
+                  volume.setImageResource(android.R.drawable.ic_lock_silent_mode_off);
+                  volume.setBackgroundColor(Color.TRANSPARENT);
+                  FrameLayout.LayoutParams volumeLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.BOTTOM | Gravity.RIGHT);
+                  volumeLp.setMargins(0, 0, dp(94), dp(42));
+                  nativePixelDrainOverlay.addView(volume, volumeLp);
+                  volume.setOnClickListener(v -> {
+                      boolean muted = nativePixelDrainPlayer != null && nativePixelDrainPlayer.getVolume() > 0f;
+                      if (nativePixelDrainPlayer != null) nativePixelDrainPlayer.setVolume(muted ? 0f : 1f);
+                      volume.setImageResource(muted ? android.R.drawable.ic_lock_silent_mode : android.R.drawable.ic_lock_silent_mode_off);
+                  });
+
+                  ImageButton fullscreen = new ImageButton(this);
+                  fullscreen.setImageResource(android.R.drawable.ic_menu_view);
+                  fullscreen.setBackgroundColor(Color.TRANSPARENT);
+                  FrameLayout.LayoutParams fullLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.BOTTOM | Gravity.RIGHT);
+                  fullLp.setMargins(0, 0, dp(44), dp(42));
+                  nativePixelDrainOverlay.addView(fullscreen, fullLp);
+                  fullscreen.setOnClickListener(v -> {
+                      if (!pixelDrainFullscreen) {
+                          pixelDrainPreviousOrientation = getRequestedOrientation();
+                          pixelDrainFullscreen = true;
+                          setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                          nativePixelDrainOverlay.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+                      } else {
+                          pixelDrainFullscreen = false;
+                          if (pixelDrainPreviousOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                              setRequestedOrientation(pixelDrainPreviousOrientation);
+                              pixelDrainPreviousOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+                          }
+                          FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(pixelDrainWidth, pixelDrainHeight);
+                          lp.leftMargin = pixelDrainLeft; lp.topMargin = pixelDrainTop;
+                          nativePixelDrainOverlay.setLayoutParams(lp);
+                      }
+                  });
+
+                  FrameLayout.LayoutParams overlayLp = new FrameLayout.LayoutParams(pixelDrainWidth, pixelDrainHeight);
+                  overlayLp.leftMargin = pixelDrainLeft; overlayLp.topMargin = pixelDrainTop;
+                  fullscreenContainer.addView(nativePixelDrainOverlay, overlayLp);
+                  nativePixelDrainPlayer.setMediaItem(MediaItem.fromUri(cleanUrl));
+                  nativePixelDrainPlayer.prepare();
+                  nativePixelDrainPlayer.play();
               }
 
               @Override
@@ -498,7 +491,8 @@ jobs:
                       }
                   });
 
-                  setContentView(webView);
+                  fullscreenContainer.addView(webView, new FrameLayout.LayoutParams(-1, -1));
+                  setContentView(fullscreenContainer);
                   if (savedInstanceState != null) {
                       webView.restoreState(savedInstanceState);
                   } else {
@@ -787,7 +781,7 @@ jobs:
                   getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
                   getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
                   setRequestedOrientation(previousOrientation);
-                  setContentView(webView);
+                  setContentView(fullscreenContainer);
                   webView.setVisibility(View.VISIBLE);
               }
 
@@ -795,9 +789,7 @@ jobs:
               public void onBackPressed() {
                   if (fullscreenView != null) {
                       exitFullscreen();
-                  } else if (nativePixelDrainDialog != null && nativePixelDrainDialog.isShowing()) {
-                      closeNativePixelDrainPlayer();
-                  } else if (pixelDrainDialog != null && pixelDrainDialog.isShowing()) {
+                  } else if (nativePixelDrainOverlay != null) {
                       closePixelDrainPlayer();
                   } else if (webView != null && webView.canGoBack()) {
                       webView.goBack();
@@ -820,7 +812,6 @@ jobs:
               @Override
               protected void onDestroy() {
                   downloadHandler.removeCallbacks(downloadProgressPoller);
-                  closeNativePixelDrainPlayer();
                   closePixelDrainPlayer();
                   if (webView != null) {
                       webView.stopLoading();
