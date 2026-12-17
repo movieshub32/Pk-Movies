@@ -430,7 +430,8 @@ syncPlay();showUI();tick();
   // dedicated WebView whose base URL is the PixelDrain media URL. Keep the
   // movie detail page (including More Like This) alive underneath.
   if (window.AndroidBridge && typeof window.AndroidBridge.playPixelDrain === 'function') {
-    const r = container.getBoundingClientRect();
+    // Align the native PlayerView to the actual player element, not the whole modal.
+    const r = pixelDrainPlayer.getBoundingClientRect();
     const scale = window.devicePixelRatio || 1;
     pixelDrainPlayer.style.visibility = 'hidden';
     window.AndroidBridge.playPixelDrain(String(url), String(title || 'Movie'), page, r.left, r.top, r.width, r.height, scale);
@@ -441,9 +442,7 @@ syncPlay();showUI();tick();
 
 window.addEventListener('resize', function(){
   if (!pixelDrainPlayer || pixelDrainPlayer.style.display === 'none' || pixelDrainPlayer.style.visibility !== 'hidden') return;
-  const container = document.getElementById("inModalPlayerContainer");
-  if (!container) return;
-  const r = container.getBoundingClientRect();
+  const r = pixelDrainPlayer.getBoundingClientRect();
   const scale = window.devicePixelRatio || 1;
   if (window.AndroidBridge && typeof AndroidBridge.updatePixelDrainBounds === 'function') AndroidBridge.updatePixelDrainBounds(r.left, r.top, r.width, r.height, scale);
 });
