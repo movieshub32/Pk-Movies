@@ -289,12 +289,12 @@ jobs:
 
               private final class AndroidBridge {
                   @JavascriptInterface
-                  public void playPixelDrain(String mediaUrl, String title, String html, float left, float top, float width, float height) {
-                      runOnUiThread(() -> showPixelDrainPlayer(mediaUrl, title, left, top, width, height));
+                  public void playPixelDrain(String mediaUrl, String title, String html, float left, float top, float width, float height, float scale) {
+                      runOnUiThread(() -> showPixelDrainPlayer(mediaUrl, title, left, top, width, height, scale));
                   }
                   @JavascriptInterface
-                  public void updatePixelDrainBounds(float left, float top, float width, float height) {
-                      runOnUiThread(() -> updatePixelDrainBoundsOnUi(left, top, width, height));
+                  public void updatePixelDrainBounds(float left, float top, float width, float height, float scale) {
+                      runOnUiThread(() -> updatePixelDrainBoundsOnUi(left, top, width, height, scale));
                   }
                   @JavascriptInterface
                   public void closePixelDrain() { runOnUiThread(() -> closePixelDrainPlayer()); }
@@ -310,11 +310,11 @@ jobs:
                   @JavascriptInterface public void playDownloaded(String uri) { runOnUiThread(() -> playNativeDownloaded(uri)); }
               }
 
-              private void showPixelDrainPlayer(String mediaUrl, String title, float left, float top, float width, float height) {
+              private void showPixelDrainPlayer(String mediaUrl, String title, float left, float top, float width, float height, float scale) {
                   closePixelDrainPlayer();
                   activePixelDrainUrl = mediaUrl == null ? "" : mediaUrl;
                   activePixelDrainTitle = title == null || title.isEmpty() ? "Now Playing" : title;
-                  updatePixelDrainBoundsOnUi(left, top, width, height);
+                  updatePixelDrainBoundsOnUi(left, top, width, height, scale);
                   playPixelDrainNative(activePixelDrainUrl, activePixelDrainTitle);
               }
 
@@ -331,19 +331,22 @@ jobs:
                   }
               }
 
-              private void updatePixelDrainBoundsOnUi(float left, float top, float width, float height) {
+              private void updatePixelDrainBoundsOnUi(float left, float top, float width, float height, float scale) {
                   int[] webLocation = new int[2];
                   int[] rootLocation = new int[2];
                   if (webView != null && fullscreenContainer != null) {
                       webView.getLocationOnScreen(webLocation);
                       fullscreenContainer.getLocationOnScreen(rootLocation);
                   }
-                  pixelDrainLeft = Math.max(0, webLocation[0] - rootLocation[0] + dp(left));
-                  pixelDrainTop = Math.max(0, webLocation[1] - rootLocation[1] + dp(top));
-                  int availableWidth = fullscreenContainer == null ? dp(width) : fullscreenContainer.getWidth() - pixelDrainLeft;
-                  int availableHeight = fullscreenContainer == null ? dp(height) : fullscreenContainer.getHeight() - pixelDrainTop;
-                  pixelDrainWidth = Math.max(dp(1), Math.min(dp(width), Math.max(0, availableWidth)));
-                  pixelDrainHeight = Math.max(dp(1), Math.min(dp(height), Math.max(0, availableHeight)));
+                  float pxScale = scale > 0f ? scale : getResources().getDisplayMetrics().density;
+                  pixelDrainLeft = Math.max(0, webLocation[0] - rootLocation[0] + Math.round(left * pxScale));
+                  pixelDrainTop = Math.max(0, webLocation[1] - rootLocation[1] + Math.round(top * pxScale));
+                  int targetWidth = Math.max(1, Math.round(width * pxScale));
+                  int targetHeight = Math.max(1, Math.round(height * pxScale));
+                  int availableWidth = fullscreenContainer == null ? targetWidth : fullscreenContainer.getWidth() - pixelDrainLeft;
+                  int availableHeight = fullscreenContainer == null ? targetHeight : fullscreenContainer.getHeight() - pixelDrainTop;
+                  pixelDrainWidth = Math.max(1, Math.min(targetWidth, Math.max(0, availableWidth)));
+                  pixelDrainHeight = Math.max(1, Math.min(targetHeight, Math.max(0, availableHeight)));
                   if (nativePixelDrainOverlay != null && !pixelDrainFullscreen) {
                       FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(pixelDrainWidth, pixelDrainHeight);
                       lp.leftMargin = pixelDrainLeft; lp.topMargin = pixelDrainTop;
