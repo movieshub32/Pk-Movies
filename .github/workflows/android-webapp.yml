@@ -332,21 +332,13 @@ jobs:
               }
 
               private void updatePixelDrainBoundsOnUi(float left, float top, float width, float height, float scale) {
-                  int[] webLocation = new int[2];
-                  int[] rootLocation = new int[2];
-                  if (webView != null && fullscreenContainer != null) {
-                      webView.getLocationOnScreen(webLocation);
-                      fullscreenContainer.getLocationOnScreen(rootLocation);
-                  }
-                  float pxScale = scale > 0f ? scale : getResources().getDisplayMetrics().density;
-                  pixelDrainLeft = Math.max(0, webLocation[0] - rootLocation[0] + Math.round(left * pxScale));
-                  pixelDrainTop = Math.max(0, webLocation[1] - rootLocation[1] + Math.round(top * pxScale));
-                  int targetWidth = Math.max(1, Math.round(width * pxScale));
-                  int targetHeight = Math.max(1, Math.round(height * pxScale));
-                  int availableWidth = fullscreenContainer == null ? targetWidth : fullscreenContainer.getWidth() - pixelDrainLeft;
-                  int availableHeight = fullscreenContainer == null ? targetHeight : fullscreenContainer.getHeight() - pixelDrainTop;
-                  pixelDrainWidth = Math.max(1, Math.min(targetWidth, Math.max(0, availableWidth)));
-                  pixelDrainHeight = Math.max(1, Math.min(targetHeight, Math.max(0, availableHeight)));
+                  // WebView getBoundingClientRect() coordinates are CSS pixels.
+                  // Convert them once using Android density; do not add screen offsets
+                  // or devicePixelRatio again, otherwise the native surface is misplaced.
+                  pixelDrainLeft = Math.max(0, dp(left));
+                  pixelDrainTop = Math.max(0, dp(top));
+                  pixelDrainWidth = Math.max(dp(180), dp(width));
+                  pixelDrainHeight = Math.max(dp(100), dp(height));
                   if (nativePixelDrainOverlay != null && !pixelDrainFullscreen) {
                       FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(pixelDrainWidth, pixelDrainHeight);
                       lp.leftMargin = pixelDrainLeft; lp.topMargin = pixelDrainTop;
