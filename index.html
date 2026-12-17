@@ -430,9 +430,10 @@ syncPlay();showUI();tick();
   // dedicated WebView whose base URL is the PixelDrain media URL. Keep the
   // movie detail page (including More Like This) alive underneath.
   if (window.AndroidBridge && typeof window.AndroidBridge.playPixelDrain === 'function') {
-    const r = pixelDrainPlayer.getBoundingClientRect();
+    const r = container.getBoundingClientRect();
+    const scale = window.devicePixelRatio || 1;
     pixelDrainPlayer.style.visibility = 'hidden';
-    window.AndroidBridge.playPixelDrain(String(url), String(title || 'Movie'), page, r.left, r.top, r.width, r.height);
+    window.AndroidBridge.playPixelDrain(String(url), String(title || 'Movie'), page, r.left, r.top, r.width, r.height, scale);
   } else {
     pixelDrainPlayer.srcdoc = page;
   }
@@ -440,8 +441,11 @@ syncPlay();showUI();tick();
 
 window.addEventListener('resize', function(){
   if (!pixelDrainPlayer || pixelDrainPlayer.style.display === 'none' || pixelDrainPlayer.style.visibility !== 'hidden') return;
-  const r = pixelDrainPlayer.getBoundingClientRect();
-  if (window.AndroidBridge && typeof AndroidBridge.updatePixelDrainBounds === 'function') AndroidBridge.updatePixelDrainBounds(r.left, r.top, r.width, r.height);
+  const container = document.getElementById("inModalPlayerContainer");
+  if (!container) return;
+  const r = container.getBoundingClientRect();
+  const scale = window.devicePixelRatio || 1;
+  if (window.AndroidBridge && typeof AndroidBridge.updatePixelDrainBounds === 'function') AndroidBridge.updatePixelDrainBounds(r.left, r.top, r.width, r.height, scale);
 });
 
 function playVideo(url, playbackID, seriesTitle = 'Movie', season = '', episodeTitle = '') { const r = resolveLink(url); if(!r) return alert("Link is not available"); currentActiveDownloadUrl = url; currentActiveDownloadTitle = (seriesTitle !== 'Movie' && episodeTitle) ? (seriesTitle + " - " + episodeTitle) : seriesTitle; const container = document.getElementById("inModalPlayerContainer"); const infoDiv = document.getElementById("playbackInfo");
