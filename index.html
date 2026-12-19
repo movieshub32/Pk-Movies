@@ -56,6 +56,7 @@ h2#modalTitle{ font-family:'Poppins',sans-serif; font-size:19px; margin: 4px 0; 
 
 /* Confirmation dialog and persistent navigation on detail pages */
 #bottomNav{position:fixed!important;z-index:2147483000!important;}#modal.movie-detail{padding-bottom:90px!important}#actionConfirm{position:fixed;inset:0;z-index:12000;display:none;align-items:center;justify-content:center;padding:22px;background:rgba(0,0,0,.78)}#actionConfirm .confirm-card{width:min(92vw,390px);padding:24px 20px;background:#151e2d;border:1px solid #35445e;border-radius:16px;box-shadow:0 22px 65px rgba(0,0,0,.65);text-align:center}#actionConfirm .confirm-message{font-size:16px;line-height:1.5;color:#eef2fb;margin:0 0 22px;font-weight:700}#actionConfirm .confirm-actions{display:flex;gap:12px}#actionConfirm button{flex:1;min-height:44px;border-radius:9px;border:1px solid #3a4b68;font-weight:800;font-size:14px;cursor:pointer}#confirmYes{background:linear-gradient(110deg,#718cff,#526fdb);color:#fff;border-color:transparent}#confirmNo{background:#202b40;color:#dbe5fa}
+#categoryListOverlay .category-btn-item{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;min-height:76px;padding:14px 10px;background:#151f2e;border:1px solid #2a3850;border-radius:10px;text-align:center}#categoryListOverlay .category-cover{display:none!important}#categoryListOverlay .category-name{padding:0;font-size:14px;font-weight:800}#categoryListOverlay .category-count{padding:0;font-size:11px;color:#9eacc4}
 </style>
 </head>
 <body>
@@ -128,12 +129,11 @@ function renderCategoryItems(items) {
   const fragment = document.createDocumentFragment();
   uniqueItems.forEach(name => {
     const matches = content.filter(movie => String(movie.category || '').trim().toLowerCase() === name.toLowerCase());
-    const poster = matches.find(movie => movie.img && /^https?:/i.test(String(movie.img)))?.img || '';
     const div = document.createElement('button');
     div.type = 'button';
     div.className = 'category-btn-item';
     div.setAttribute('aria-label', name + ', ' + matches.length + ' titles');
-    div.innerHTML = (poster ? '<img class="category-cover" loading="lazy" decoding="async" alt="" src="' + esc(poster) + '">' : '<span class="category-cover category-cover-empty"><i class="fas fa-film"></i></span>') + '<span class="category-name">' + esc(name) + '</span><span class="category-count">' + matches.length + ' titles</span>';
+    div.innerHTML = '<span class="category-name">' + esc(name) + '</span><span class="category-count">' + matches.length + ' titles</span>';
     div.onclick = () => { handleNavClick(name, null); };
     fragment.appendChild(div);
   });
@@ -193,7 +193,7 @@ function showPlayerError() { const i = document.getElementById("playbackInfo"); 
 function reportBroken() { if (!currentDetailData) return; if (!database) return alert("Please wait a moment and try again."); database.ref('messages').push({ message: 'Broken link: ' + currentDetailData.title + (currentPlaybackID ? ' (' + currentPlaybackID + ')' : ''), time: Date.now() }); alert("Thanks! We will fix it soon."); }
 function setupExtras() { const bar = document.getElementById('offlineBar'); const upd = () => { bar.style.display = navigator.onLine ? 'none' : 'block'; }; window.addEventListener('online', upd); window.addEventListener('offline', upd); upd(); const adGate = () => { if (!currentPlaybackID && document.getElementById('modal').style.display !== 'block' && document.visibilityState === 'visible') showAdPopup(null, 15); }; setTimeout(adGate, 15000); setInterval(adGate, 300000); }
 const adLinks = ["https://auctionr.org/4/893c5900e40644a0f7e34ba187fb4fa1","https://auctionr.org/4/4c3b4ed5bedf0e3aba73e41d31247241","https://auctionr.org/4/0cc2fd50f09aec681240b2a03817fa3a","https://auctionr.org/4/cd4ded53a9b46328826f152312c1af07","https://auctionr.org/4/54c056f37b51e534d45651140d8885b2","https://auctionr.org/4/aaad44c1421b7f7262c4dcd3fdc022c1","https://auctionr.org/4/b11ce07da106ecaf176287b48be7780f"];
-loadCache(); document.addEventListener('DOMContentLoaded', function() { const ok = initFirebase(); if (ok) loadData(); else { spinner.style.display = 'none'; } renderSearchHistory(); setupVideoEvents(); setupExtras(); setupPullToRefresh(); document.getElementById('modal').addEventListener('scroll', syncPixelDrainBounds, { passive: true }); });
+loadCache(); document.addEventListener('DOMContentLoaded', function() { const ok = initFirebase(); if (ok) loadData(); else { spinner.style.display = 'none'; } renderSearchHistory(); setupVideoEvents(); setupExtras(); setupPullToRefresh(); document.getElementById('modal').addEventListener('scroll', syncPixelDrainBounds, { passive: true }); window.addEventListener('scroll', syncPixelDrainBounds, { passive: true }); });
 window.addEventListener('resize', syncPixelDrainBounds);
 document.addEventListener('visibilitychange', function() {
   if (document.hidden) {
