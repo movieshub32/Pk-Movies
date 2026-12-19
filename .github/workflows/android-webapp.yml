@@ -288,6 +288,8 @@ jobs:
               private ImageButton fullscreenBtn;
               private ImageButton moreBtn;
               private TextView seekFeedbackBadge;
+              private TextView pixelDrainTitleLabel;
+              private TextView pixelDrainStatusLabel;
               private final Handler seekFeedbackHandler = new Handler(Looper.getMainLooper());
               private String activePixelDrainUrl = "";
               private String activePixelDrainTitle = "Now Playing";
@@ -420,6 +422,8 @@ jobs:
                   fullscreenBtn = null;
                   moreBtn = null;
                   seekFeedbackBadge = null;
+                  pixelDrainTitleLabel = null;
+                  pixelDrainStatusLabel = null;
                   if (nativePixelDrainView != null) {
                       nativePixelDrainView.setPlayer(null);
                   }
@@ -516,6 +520,50 @@ jobs:
                   nativePixelDrainView.setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS);
                   nativePixelDrainView.setBackgroundColor(Color.BLACK);
                   nativePixelDrainView.setPlayer(nativePixelDrainPlayer);
+                  nativePixelDrainView.setContentDescription("PK Movies video player");
+
+                  pixelDrainTitleLabel = new TextView(this);
+                  pixelDrainTitleLabel.setText(title == null || title.trim().isEmpty() ? "Now Playing" : title.trim());
+                  pixelDrainTitleLabel.setTextColor(Color.WHITE);
+                  pixelDrainTitleLabel.setTextSize(13f);
+                  pixelDrainTitleLabel.setMaxLines(1);
+                  pixelDrainTitleLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                  pixelDrainTitleLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+                  pixelDrainTitleLabel.setPadding(dp(12), dp(8), dp(12), dp(8));
+                  GradientDrawable titleBg = new GradientDrawable();
+                  titleBg.setColor(Color.argb(175, 10, 16, 27));
+                  titleBg.setCornerRadius(dp(9));
+                  pixelDrainTitleLabel.setBackground(titleBg);
+                  FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(
+                      Math.min(dp(280), Math.max(dp(150), pixelDrainWidth - dp(100))),
+                      FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.LEFT
+                  );
+                  titleLp.setMargins(dp(10), dp(10), dp(10), 0);
+                  nativePixelDrainOverlay.addView(pixelDrainTitleLabel, titleLp);
+
+                  pixelDrainStatusLabel = new TextView(this);
+                  pixelDrainStatusLabel.setTextColor(Color.WHITE);
+                  pixelDrainStatusLabel.setTextSize(13f);
+                  pixelDrainStatusLabel.setGravity(Gravity.CENTER);
+                  pixelDrainStatusLabel.setPadding(dp(16), dp(10), dp(16), dp(10));
+                  GradientDrawable statusBg = new GradientDrawable();
+                  statusBg.setColor(Color.argb(205, 10, 16, 27));
+                  statusBg.setCornerRadius(dp(10));
+                  pixelDrainStatusLabel.setBackground(statusBg);
+                  pixelDrainStatusLabel.setVisibility(View.GONE);
+                  FrameLayout.LayoutParams statusLp = new FrameLayout.LayoutParams(
+                      FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+                  );
+                  statusLp.setMargins(dp(18), dp(12), dp(18), dp(12));
+                  nativePixelDrainOverlay.addView(pixelDrainStatusLabel, statusLp);
+                  pixelDrainStatusLabel.setOnClickListener(v -> {
+                      if (nativePixelDrainPlayer != null && !activePixelDrainUrl.isEmpty()) {
+                          pixelDrainStatusLabel.setText("Trying again…");
+                          pixelDrainStatusLabel.setVisibility(View.VISIBLE);
+                          nativePixelDrainPlayer.prepare();
+                          nativePixelDrainPlayer.play();
+                      }
+                  });
 
                   nativePixelDrainView.post(() -> {
                       int[] hiddenIds = {
@@ -641,6 +689,41 @@ jobs:
                               centerPlayPauseBtn.setVisibility(isPlaying ? View.GONE : View.VISIBLE);
                           }
                       }
+
+                      @Override
+                      public void onPlaybackStateChanged(int state) {
+                          if (pixelDrainStatusLabel == null) return;
+                          if (state == Player.STATE_BUFFERING) {
+                              pixelDrainStatusLabel.setText("Loading video…");
+                              pixelDrainStatusLabel.setVisibility(View.VISIBLE);
+                              pixelDrainStatusLabel.setOnClickListener(null);
+                          } else if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
+                              pixelDrainStatusLabel.setVisibility(View.GONE);
+                              pixelDrainStatusLabel.setOnClickListener(v -> {
+                                  if (nativePixelDrainPlayer != null && !activePixelDrainUrl.isEmpty()) {
+                                      pixelDrainStatusLabel.setText("Trying again…");
+                                      pixelDrainStatusLabel.setVisibility(View.VISIBLE);
+                                      nativePixelDrainPlayer.prepare();
+                                      nativePixelDrainPlayer.play();
+                                  }
+                              });
+                          }
+                      }
+
+                      @Override
+                      public void onPlayerError(androidx.media3.common.PlaybackException error) {
+                          if (pixelDrainStatusLabel != null) {
+                              pixelDrainStatusLabel.setText("Video could not load. Tap to retry.");
+                              pixelDrainStatusLabel.setVisibility(View.VISIBLE);
+                              pixelDrainStatusLabel.setOnClickListener(v -> {
+                                  if (nativePixelDrainPlayer != null && !activePixelDrainUrl.isEmpty()) {
+                                      pixelDrainStatusLabel.setText("Trying again…");
+                                      nativePixelDrainPlayer.prepare();
+                                      nativePixelDrainPlayer.play();
+                                  }
+                              });
+                          }
+                      }
                   });
 
                   final boolean[] controlsVisible = {true};
@@ -660,12 +743,14 @@ jobs:
                               if (volumeBtn != null) volumeBtn.setVisibility(View.VISIBLE);
                               if (fullscreenBtn != null) fullscreenBtn.setVisibility(View.VISIBLE);
                               if (moreBtn != null) moreBtn.setVisibility(View.VISIBLE);
+                              if (pixelDrainTitleLabel != null) pixelDrainTitleLabel.setVisibility(View.VISIBLE);
                           } else {
                               nativePixelDrainView.hideController();
                               if (centerPlayPauseBtn != null) centerPlayPauseBtn.setVisibility(View.GONE);
                               if (volumeBtn != null) volumeBtn.setVisibility(View.GONE);
                               if (fullscreenBtn != null) fullscreenBtn.setVisibility(View.GONE);
                               if (moreBtn != null) moreBtn.setVisibility(View.GONE);
+                              if (pixelDrainTitleLabel != null) pixelDrainTitleLabel.setVisibility(View.GONE);
                           }
                           return true;
                       }
