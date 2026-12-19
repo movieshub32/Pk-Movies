@@ -522,6 +522,24 @@ jobs:
                   nativePixelDrainView.setPlayer(nativePixelDrainPlayer);
                   nativePixelDrainView.setContentDescription("PK Movies video player");
 
+
+                  nativePixelDrainView.post(() -> {
+                      int[] hiddenIds = {
+                          androidx.media3.ui.R.id.exo_rew,
+                          androidx.media3.ui.R.id.exo_ffwd,
+                          androidx.media3.ui.R.id.exo_prev,
+                          androidx.media3.ui.R.id.exo_next,
+                          androidx.media3.ui.R.id.exo_play_pause
+                      };
+                      for (int id : hiddenIds) {
+                          View control = nativePixelDrainView.findViewById(id);
+                          if (control != null) control.setVisibility(View.GONE);
+                      }
+                  });
+
+                  nativePixelDrainOverlay = new FrameLayout(this);
+                  nativePixelDrainOverlay.setBackgroundColor(Color.BLACK);
+                  nativePixelDrainOverlay.addView(nativePixelDrainView, new FrameLayout.LayoutParams(-1, -1));
                   pixelDrainTitleLabel = new TextView(this);
                   pixelDrainTitleLabel.setText(title == null || title.trim().isEmpty() ? "Now Playing" : title.trim());
                   pixelDrainTitleLabel.setTextColor(Color.WHITE);
@@ -564,24 +582,6 @@ jobs:
                           nativePixelDrainPlayer.play();
                       }
                   });
-
-                  nativePixelDrainView.post(() -> {
-                      int[] hiddenIds = {
-                          androidx.media3.ui.R.id.exo_rew,
-                          androidx.media3.ui.R.id.exo_ffwd,
-                          androidx.media3.ui.R.id.exo_prev,
-                          androidx.media3.ui.R.id.exo_next,
-                          androidx.media3.ui.R.id.exo_play_pause
-                      };
-                      for (int id : hiddenIds) {
-                          View control = nativePixelDrainView.findViewById(id);
-                          if (control != null) control.setVisibility(View.GONE);
-                      }
-                  });
-
-                  nativePixelDrainOverlay = new FrameLayout(this);
-                  nativePixelDrainOverlay.setBackgroundColor(Color.BLACK);
-                  nativePixelDrainOverlay.addView(nativePixelDrainView, new FrameLayout.LayoutParams(-1, -1));
 
                   centerPlayPauseBtn = new ImageButton(this);
                   centerPlayPauseBtn.setImageResource(android.R.drawable.ic_media_pause);
