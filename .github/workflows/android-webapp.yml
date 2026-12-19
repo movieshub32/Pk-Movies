@@ -443,7 +443,7 @@ jobs:
 
               private void updatePixelDrainBoundsOnUi(float left, float top, float width, float height, float scale) {
                   pixelDrainLeft = Math.max(0, dp(left));
-                  pixelDrainTop = Math.max(0, dp(top));
+                  pixelDrainTop = dp(top);
                   pixelDrainWidth = Math.max(dp(180), dp(width));
                   pixelDrainHeight = Math.max(dp(100), dp(height));
                   if (nativePixelDrainOverlay != null && !pixelDrainFullscreen) {
