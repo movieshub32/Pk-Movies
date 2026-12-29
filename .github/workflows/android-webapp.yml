@@ -1167,7 +1167,7 @@ jobs:
                           try (java.io.InputStream in = connection.getInputStream();
                                RandomAccessFile out = new RandomAccessFile(partial, "rw")) {
                               out.seek(downloaded);
-                              byte[] buffer = new byte[65536];
+                              byte[] buffer = new byte[262144];
                               int count;
                               boolean checked = downloaded > 0;
                               while ((count = in.read(buffer)) != -1) {
@@ -1252,7 +1252,7 @@ jobs:
                   }
               }
               private void resumeNativeDownload(String id) { runDownloadTask(id, false); }
-              private void retryNativeDownload(String id) { runDownloadTask(id, true); }
+              private void retryNativeDownload(String id) { runDownloadTask(id, false); }
               private synchronized void deleteNativeDownloadHistory(String id) {
                   downloadRecords.remove(id);
                   persistDownloadHistory();
