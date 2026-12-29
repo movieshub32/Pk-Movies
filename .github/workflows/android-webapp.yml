@@ -957,19 +957,68 @@ jobs:
                   } catch (Exception ignored) {}
               }
 
+              private String findPublishedDownloadUri(JSONObject item) {
+                  if (item == null) return null;
+                  String name = safeFileName(item.optString("title", "PK Movies video"));
+                  long createdAtSeconds = Math.max(0, item.optLong("createdAt", 0) / 1000L - 120L);
+                  String[] projection = {
+                      MediaStore.Video.Media._ID,
+                      MediaStore.Video.Media.DATE_ADDED,
+                      MediaStore.Video.Media.SIZE
+                  };
+                  String selection = MediaStore.Video.Media.DISPLAY_NAME + "=? AND " +
+                      MediaStore.Video.Media.DATE_ADDED + ">=?";
+                  ArrayList<String> args = new ArrayList<>();
+                  args.add(name);
+                  args.add(String.valueOf(createdAtSeconds));
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      selection += " AND " + MediaStore.Video.Media.RELATIVE_PATH + "=?";
+                      args.add(Environment.DIRECTORY_MOVIES + "/PK Movies/");
+                  }
+                  android.database.Cursor cursor = null;
+                  try {
+                      cursor = getContentResolver().query(
+                          MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                          projection,
+                          selection,
+                          args.toArray(new String[0]),
+                          MediaStore.Video.Media.DATE_ADDED + " DESC"
+                      );
+                      if (cursor != null && cursor.moveToFirst()) {
+                          long mediaId = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID));
+                          return android.content.ContentUris.withAppendedId(
+                              MediaStore.Video.Media.EXTERNAL_CONTENT_URI, mediaId
+                          ).toString();
+                      }
+                  } catch (Exception ignored) {
+                  } finally {
+                      if (cursor != null) cursor.close();
+                  }
+                  return null;
+              }
+
               private void resumeInterruptedDownloads() {
                   loadDownloadHistory();
-                  ArrayList<String> resumeIds = new ArrayList<>();
+                  ArrayList<JSONObject> resumeItems = new ArrayList<>();
                   synchronized (this) {
                       for (JSONObject item : downloadRecords.values()) {
                           if (item.optBoolean("resumeOnLaunch", false)) {
                               try { item.put("resumeOnLaunch", false); } catch (Exception ignored) {}
-                              resumeIds.add(item.optString("id"));
+                              resumeItems.add(item);
                           }
                       }
                   }
-                  if (!resumeIds.isEmpty()) persistDownloadHistory();
-                  for (String id : resumeIds) runDownloadTask(id, false);
+                  if (!resumeItems.isEmpty()) persistDownloadHistory();
+                  for (JSONObject item : resumeItems) {
+                      String id = item.optString("id");
+                      String alreadyPublishedUri = findPublishedDownloadUri(item);
+                      if (alreadyPublishedUri != null) {
+                          long bytes = Math.max(item.optLong("bytes", 0), item.optLong("total", 0));
+                          updateDownloadRecord(id, "Completed", bytes, bytes, 0, alreadyPublishedUri, null);
+                      } else {
+                          runDownloadTask(id, false);
+                      }
+                  }
               }
 
               private void updateDownloadKeepAliveNotification() {
