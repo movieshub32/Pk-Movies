@@ -208,6 +208,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF2'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
               <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
               <application
                   android:label="@string/app_name"
@@ -215,6 +216,7 @@ jobs:
                   android:roundIcon="@mipmap/ic_launcher"
                   android:theme="@style/AppTheme"
                   android:hardwareAccelerated="true">
+                  <service android:name=".DownloadKeepAliveService" android:exported="false" android:foregroundServiceType="dataSync"/>
                   <activity
                       android:name=".MainActivity"
                       android:configChanges="orientation|screenSize|keyboardHidden"
@@ -236,6 +238,13 @@ jobs:
           import android.app.AlertDialog;
           import android.app.DownloadManager;
           import android.content.pm.PackageManager;
+          import android.content.Intent;
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.os.IBinder;
           import android.database.Cursor;
           import android.media.MediaScannerConnection;
           import android.net.Uri;
@@ -281,6 +290,8 @@ jobs:
           import java.util.concurrent.ConcurrentHashMap;
           import java.util.concurrent.ExecutorService;
           import java.util.concurrent.Executors;
+          import java.util.concurrent.CountDownLatch;
+          import java.util.concurrent.TimeUnit;
           import androidx.media3.common.MediaItem;
           import androidx.media3.common.Player;
           import androidx.media3.common.util.UnstableApi;
@@ -879,6 +890,7 @@ jobs:
                   } else {
                       webView.loadUrl("https://movieshub32.github.io/Pk-Movies/");
                   }
+                  resumeInterruptedDownloads();
               }
 
               @Override
@@ -927,15 +939,64 @@ jobs:
 
               private synchronized void loadDownloadHistory() {
                   if (!downloadRecords.isEmpty()) return;
+                  boolean changed = false;
                   try {
                       String raw = getSharedPreferences(DOWNLOAD_PREFS, MODE_PRIVATE).getString("items", "[]");
                       org.json.JSONArray arr = new org.json.JSONArray(raw);
                       for (int i=0;i<arr.length();i++) {
                           JSONObject item = arr.getJSONObject(i);
                           String state = item.optString("status", "Paused");
-                          if ("Downloading".equals(state) || "Queued".equals(state)) item.put("status", "Paused");
+                          if ("Downloading".equals(state) || "Queued".equals(state)) {
+                              item.put("status", "Paused");
+                              item.put("resumeOnLaunch", true);
+                              changed = true;
+                          }
                           downloadRecords.put(item.optString("id"), item);
                       }
+                      if (changed) persistDownloadHistory();
+                  } catch (Exception ignored) {}
+              }
+
+              private void resumeInterruptedDownloads() {
+                  loadDownloadHistory();
+                  ArrayList<String> resumeIds = new ArrayList<>();
+                  synchronized (this) {
+                      for (JSONObject item : downloadRecords.values()) {
+                          if (item.optBoolean("resumeOnLaunch", false)) {
+                              try { item.put("resumeOnLaunch", false); } catch (Exception ignored) {}
+                              resumeIds.add(item.optString("id"));
+                          }
+                      }
+                  }
+                  if (!resumeIds.isEmpty()) persistDownloadHistory();
+                  for (String id : resumeIds) runDownloadTask(id, false);
+              }
+
+              private void updateDownloadKeepAliveNotification() {
+                  JSONObject active = null;
+                  synchronized (this) {
+                      for (JSONObject item : downloadRecords.values()) {
+                          String state = item.optString("status", "");
+                          if ("Downloading".equals(state) || "Queued".equals(state)) {
+                              active = item;
+                              break;
+                          }
+                      }
+                  }
+                  Intent serviceIntent = new Intent(this, DownloadKeepAliveService.class);
+                  if (active == null) {
+                      stopService(serviceIntent);
+                      return;
+                  }
+                  serviceIntent.putExtra("title", active.optString("title", "PK Movies download"));
+                  long bytes = active.optLong("bytes", 0);
+                  long total = active.optLong("total", -1);
+                  int percent = total > 0 ? (int)Math.min(100, bytes * 100L / total) : 0;
+                  serviceIntent.putExtra("percent", percent);
+                  serviceIntent.putExtra("status", active.optString("status", "Downloading"));
+                  try {
+                      if (Build.VERSION.SDK_INT >= 26) startForegroundService(serviceIntent);
+                      else startService(serviceIntent);
                   } catch (Exception ignored) {}
               }
 
@@ -965,6 +1026,7 @@ jobs:
                       if (error != null) item.put("error", error);
                       item.put("updatedAt", System.currentTimeMillis());
                       persistDownloadHistory();
+                      updateDownloadKeepAliveNotification();
                       int percent = total > 0 ? (int)Math.min(100, bytes * 100L / total) : 0;
                       String js = "window.onNativeDownloadProgress && window.onNativeDownloadProgress("
                           + JSONObject.quote(id) + "," + JSONObject.quote(item.optString("title")) + ","
@@ -1002,6 +1064,8 @@ jobs:
                   JSONObject item;
                   synchronized (this) { loadDownloadHistory(); item = downloadRecords.get(id); }
                   if (item == null || downloadTasks.containsKey(id)) return;
+                  try { item.put("status", "Queued"); item.remove("error"); persistDownloadHistory(); } catch (Exception ignored) {}
+                  updateDownloadKeepAliveNotification();
                   DownloadTask task = new DownloadTask(id, item.optString("url"), item.optString("title"), reset);
                   downloadTasks.put(id, task);
                   downloadExecutor.execute(task);
@@ -1117,7 +1181,14 @@ jobs:
                           byte[] b = new byte[65536]; int n; while ((n=in.read(b))!=-1) out.write(b,0,n);
                       }
                       MediaScannerConnection.scanFile(this, new String[]{dest.getAbsolutePath()}, new String[]{"video/mp4"}, null);
-                      return Uri.fromFile(dest).toString();
+                      final Uri[] scannedUri = new Uri[1];
+                      CountDownLatch scanLatch = new CountDownLatch(1);
+                      MediaScannerConnection.scanFile(this, new String[]{dest.getAbsolutePath()}, new String[]{"video/mp4"}, (path, uri) -> {
+                          scannedUri[0] = uri;
+                          scanLatch.countDown();
+                      });
+                      if (!scanLatch.await(10, TimeUnit.SECONDS) || scannedUri[0] == null) throw new Exception("Saved video could not be added to media library");
+                      return scannedUri[0].toString();
                   }
               }
 
@@ -1140,22 +1211,16 @@ jobs:
               private void playNativeDownloaded(String uri) {
                   if (uri == null || uri.isEmpty()) return;
                   try {
-                      Dialog dialog = new Dialog(this);
-                      LinearLayout layout = new LinearLayout(this);
-                      layout.setOrientation(LinearLayout.VERTICAL);
-                      layout.setBackgroundColor(Color.BLACK);
-                      VideoView video = new VideoView(this);
-                      MediaController controls = new MediaController(this);
-                      controls.setAnchorView(video);
-                      video.setMediaController(controls);
-                      layout.addView(video, new LinearLayout.LayoutParams(-1, dp(240)));
-                      dialog.setContentView(layout);
-                      dialog.show();
-                      if (dialog.getWindow()!=null) dialog.getWindow().setLayout(-1, dp(280));
-                      video.setVideoURI(Uri.parse(uri));
-                      video.setOnPreparedListener(mp -> video.start());
+                      Uri videoUri = Uri.parse(uri);
+                      Intent viewIntent = new Intent(Intent.ACTION_VIEW);
+                      viewIntent.setDataAndType(videoUri, "video/*");
+                      viewIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                      startActivity(Intent.createChooser(viewIntent, "Open video with"));
                   } catch (Exception e) {
-                      new AlertDialog.Builder(this).setMessage("یہ ویڈیو اس پلیئر میں نہیں کھل سکی").setPositiveButton("OK", null).show();
+                      new AlertDialog.Builder(this)
+                          .setMessage("No compatible video app was found. Please install a video player and try again.")
+                          .setPositiveButton("OK", null)
+                          .show();
                   }
               }
 
@@ -1227,8 +1292,82 @@ jobs:
                   if (webView != null) {
                       webView.stopLoading();
                       webView.destroy();
+                      webView = null;
                   }
                   super.onDestroy();
+              }
+          }
+          EOF2
+
+
+          cat > app/src/main/java/com/pkmovies/webapp/DownloadKeepAliveService.java <<'EOF2'
+          package com.pkmovies.webapp;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.os.Build;
+          import android.os.IBinder;
+
+          public class DownloadKeepAliveService extends Service {
+              private static final String CHANNEL_ID = "pk_movies_downloads";
+              private static final int NOTIFICATION_ID = 7314;
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  if (Build.VERSION.SDK_INT >= 26) {
+                      NotificationChannel channel = new NotificationChannel(
+                          CHANNEL_ID, "PK Movies downloads", NotificationManager.IMPORTANCE_LOW
+                      );
+                      channel.setDescription("Shows active video download progress");
+                      NotificationManager manager = getSystemService(NotificationManager.class);
+                      if (manager != null) manager.createNotificationChannel(channel);
+                  }
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  if (intent != null && "STOP".equals(intent.getAction())) {
+                      stopForeground(true);
+                      stopSelf();
+                      return START_NOT_STICKY;
+                  }
+                  String title = intent == null ? "PK Movies download" : intent.getStringExtra("title");
+                  int percent = intent == null ? 0 : intent.getIntExtra("percent", 0);
+                  String status = intent == null ? "Downloading" : intent.getStringExtra("status");
+                  if (title == null || title.trim().isEmpty()) title = "PK Movies download";
+                  if (status == null || status.isEmpty()) status = "Downloading";
+
+                  Intent launch = new Intent(this, MainActivity.class);
+                  launch.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  int pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+                  if (Build.VERSION.SDK_INT >= 23) pendingFlags |= PendingIntent.FLAG_IMMUTABLE;
+                  PendingIntent pending = PendingIntent.getActivity(this, 0, launch, pendingFlags);
+
+                  Notification.Builder builder = Build.VERSION.SDK_INT >= 26
+                      ? new Notification.Builder(this, CHANNEL_ID)
+                      : new Notification.Builder(this);
+                  Notification notification = builder
+                      .setSmallIcon(android.R.drawable.stat_sys_download)
+                      .setContentTitle("PK Movies — Downloading")
+                      .setContentText(title + " • " + Math.max(0, Math.min(100, percent)) + "%")
+                      .setSubText(status)
+                      .setProgress(100, Math.max(0, Math.min(100, percent)), false)
+                      .setOngoing(true)
+                      .setOnlyAlertOnce(true)
+                      .setContentIntent(pending)
+                      .build();
+                  startForeground(NOTIFICATION_ID, notification);
+                  return START_STICKY;
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) {
+                  return null;
               }
           }
           EOF2
