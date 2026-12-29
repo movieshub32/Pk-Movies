@@ -1190,6 +1190,9 @@ jobs:
                           if (paused) {
                               updateDownloadRecord(id, "Paused", downloaded, total, 0, null, null);
                           } else {
+                              if (total > 0 && downloaded < total) {
+                                  throw new Exception("Connection interrupted. Tap Retry to continue from the saved progress.");
+                              }
                               String published = publishDownloadedFile(partial, title);
                               updateDownloadRecord(id, "Completed", downloaded, total > 0 ? total : downloaded, 0, published, null);
                               partial.delete();
