@@ -590,7 +590,8 @@ jobs:
                           timeBar.setTranslationY(0);
                           timeBar.bringToFront();
                           nativePixelDrainView.setControllerVisibilityListener(
-                              visibility -> timeBar.setVisibility(visibility)
+                              (androidx.media3.ui.PlayerView.ControllerVisibilityListener)
+                                  visibility -> timeBar.setVisibility(visibility)
                           );
                       }
                   });
