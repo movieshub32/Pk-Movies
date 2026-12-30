@@ -68,15 +68,19 @@ h2#modalTitle{ font-family:'Poppins',sans-serif; font-size:19px; margin: 4px 0; 
 body{padding-bottom:calc(82px + env(safe-area-inset-bottom,0px));}
 @media(max-width:380px){#categoriesOverlay{padding-left:8px!important;padding-right:8px!important}#categoriesOverlay .modal-box{padding-left:10px!important;padding-right:10px!important}#categoryListOverlay{gap:8px!important}#categoryListOverlay .category-btn-item{min-height:70px;padding:10px 5px!important}#bottomNav .nav-item-btn{padding:5px 1px}.nav-item-btn span{font-size:9px;letter-spacing:0}}
 
-/* Smooth, lightweight page-entry and tap feedback */
-@keyframes pkPageEnter{0%{opacity:.45;transform:translateY(12px) scale(.985);filter:blur(2px)}55%{opacity:1;filter:blur(0)}100%{opacity:1;transform:translateY(0) scale(1);filter:blur(0)}}
-.pk-page-enter{animation:pkPageEnter .52s cubic-bezier(.18,.72,.22,1) both!important;will-change:transform,opacity;backface-visibility:hidden}
+/* Yellow loading-wheel feedback replaces the old slide/fade page animation */
+#pkLoadingOverlay{position:fixed;inset:0;z-index:5000;display:none;align-items:center;justify-content:center;background:rgba(5,8,15,.46);pointer-events:none}
+#pkLoadingOverlay.active{display:flex}
+#pkLoadingOverlay .pk-loading-wheel{width:48px;height:48px;border:4px solid rgba(255,202,40,.20);border-top-color:#ffca28;border-right-color:#ffca28;border-radius:50%;animation:pkYellowSpin .72s linear infinite;filter:drop-shadow(0 0 9px rgba(255,202,40,.28))}
+#pkLoadingOverlay .pk-loading-label{position:absolute;margin-top:76px;color:#ffdf78;font:600 12px 'Figtree',sans-serif;letter-spacing:.3px}
+@keyframes pkYellowSpin{to{transform:rotate(360deg)}}
+#loadingSpinner .spinner,.spinner{border-top-color:#ffca28!important;border-right-color:#ffca28!important}
 button,.nav-item-btn,.movie-card,.category-btn-item,.side-link{transition:transform .16s ease,filter .16s ease,box-shadow .16s ease}
 button:active,.nav-item-btn:active,.movie-card:active,.category-btn-item:active,.side-link:active{transform:scale(.975);filter:brightness(1.12)}
-@media(prefers-reduced-motion:reduce){.pk-page-enter{animation:none!important}button,.nav-item-btn,.movie-card,.category-btn-item,.side-link{transition:none!important}}
+@media(prefers-reduced-motion:reduce){#pkLoadingOverlay .pk-loading-wheel{animation:none!important}button,.nav-item-btn,.movie-card,.category-btn-item,.side-link{transition:none!important}}
 </style>
 </head>
-<body>
+<body>\n<div id="pkLoadingOverlay" aria-hidden="true" role="status"><div class="pk-loading-wheel"></div><span class="pk-loading-label">Loading…</span></div>
 <div id="offlineBar" class="offline-bar">No internet connection</div><div id="ptrIndicator">Pull down to refresh</div><div class="side-overlay" onclick="toggleSideMenu()"></div><div id="sideMenu"> <div class="side-menu-close" onclick="toggleSideMenu()">&times;</div> <div style="padding: 0 24px 18px 24px;"> <h2 style="color: var(--amber); border-bottom: 1px solid var(--border); padding-bottom: 12px; font-family:'Poppins',sans-serif; font-size:19px;">Menu</h2> </div>
 <div class="side-link" onclick="handleNavClick('favorites', null); toggleSideMenu()"> <i class="fas fa-heart" style="color:#ff6688"></i> Favorites </div>
 <div class="side-link" onclick="handleNavClick('popular', null); toggleSideMenu()"> <i class="fas fa-star" style="color: gold;"></i> Popular Content </div>
@@ -222,7 +226,22 @@ document.addEventListener('visibilitychange', function() {
 });
 function loadData() { if (!database) return; database.ref('movies').on('value', (moviesSnap) => { const arr = []; moviesSnap.forEach(child => { let val = child.val(); val.key = child.key; val.type = val.type || (val.episodes ? 'series' : 'movie'); if(!val.isPopular) arr.push(val); }); arr.sort(byNewest); allContent = arr; liveLoaded = true; scheduleRefresh(); }); database.ref('popular_movies').on('value', (popularSnap) => { const arr = []; popularSnap.forEach(child => { let val = child.val(); val.key = child.key; val.isPopular = true; val.type = val.type || 'movie'; arr.push(val); }); arr.sort(popOrder); popularContent = arr; scheduleRefresh(); }); }
 function refreshDisplay(keepPage) { setFilter(currentFilterType, keepPage); spinner.style.display = 'none'; ptrHide(); }
-function playPageEntry(target){const el=typeof target==='string'?document.querySelector(target):target;if(!el)return;el.classList.remove('pk-page-enter');void el.offsetWidth;el.classList.add('pk-page-enter');clearTimeout(el._pkEntryTimer);el._pkEntryTimer=setTimeout(()=>el.classList.remove('pk-page-enter'),560);}
+let pkLoadingTimer=null,pkLoadingStarted=0;
+function playPageEntry(target){
+  const overlay=document.getElementById('pkLoadingOverlay');
+  if(!overlay)return;
+  clearTimeout(pkLoadingTimer);
+  pkLoadingStarted=Date.now();
+  overlay.classList.add('active');
+  overlay.setAttribute('aria-hidden','false');
+  pkLoadingTimer=setTimeout(()=>{
+    const remaining=Math.max(0,380-(Date.now()-pkLoadingStarted));
+    pkLoadingTimer=setTimeout(()=>{
+      overlay.classList.remove('active');
+      overlay.setAttribute('aria-hidden','true');
+    },remaining);
+  },0);
+}
 function handleNavClick(filter, element) { closeCategoriesOverlay(true); const downloadsView=document.getElementById('downloadManagerView'); if(downloadsView) downloadsView.style.display='none'; document.getElementById('movieGrid').style.display=''; document.querySelector('.pagination-controls').style.display=''; document.getElementById('searchBar').style.display=''; if(element) { document.querySelectorAll('.nav-item-btn').forEach(el => el.classList.remove('active')); element.classList.add('active'); } else { highlightNav(filter); } const st = histState(); if (st.ui) history.replaceState({ f: filter }, ''); else if (st.f !== filter) history.pushState({ f: filter }, ''); document.getElementById("searchBar").value = ''; closeDetail(true); setFilter(filter); playPageEntry('#movieGrid'); spinner.style.display = 'none'; window.scrollTo({ top: 0, behavior: 'smooth' }); }
 function setFilter(filter, keepPage) { currentFilterType = filter; if (filter === 'all') { filteredMovies = getAll(); } else if (filter === 'movie') { filteredMovies = allContent.filter(m => m.type === 'movie'); } else if (filter === 'series') { filteredMovies = allContent.filter(m => m.type === 'series'); } else if (filter === 'popular') { filteredMovies = popularContent; } else if (filter === 'favorites') { const favKeys = JSON.parse(localStorage.getItem('favs') || '[]'); const origMap = new Map(allContent.map(m => [m.key, m])); const byKey = new Map(); popularContent.forEach(p => byKey.set(p.key, (p.originalKey && origMap.get(p.originalKey)) || p)); allContent.forEach(m => byKey.set(m.key, m)); const seen = new Set(); filteredMovies = []; for (let i = favKeys.length - 1; i >= 0; i--) { const m = byKey.get(favKeys[i]); if (m && !seen.has(m.key)) { seen.add(m.key); filteredMovies.push(m); } } } else { filteredMovies = getAll().filter(m => m.category === filter); } const totalPages = Math.max(1, Math.ceil(filteredMovies.length / MOVIES_PER_PAGE)); currentPage = keepPage ? Math.min(currentPage, totalPages) : 1; renderPage(currentPage); }
 function renderPage(page, appendMode = false) { const start = (page - 1) * MOVIES_PER_PAGE; const end = start + MOVIES_PER_PAGE; const pageItems = filteredMovies.slice(start, end); const totalPages = Math.ceil(filteredMovies.length / MOVIES_PER_PAGE); if (pageItems.length === 0) { if (!appendMode) { lastRenderSig = ''; grid.innerHTML = `<p style="text-align: center; grid-column: 1/-1; padding: 30px; color: var(--text-dim);">No content found.</p>`; } paginationControls.style.display = 'none'; return; } const sig = page + '|' + totalPages + '|' + pageItems.map(m => [m.key, m.title, m.img, m.category, m.isPopular ? 1 : 0].join('~')).join('^'); if (!appendMode && sig === lastRenderSig && grid.firstChild) return; lastRenderSig = sig; let htmlBuffer = ''; pageItems.forEach(movie => { const tag = movie.isPopular ? 'Popular' : (movie.type === 'series' ? 'Series' : 'Movie'); htmlBuffer += `<div class="movie-card" onclick="openDetail('${esc(movie.key)}')"> <img src="${esc(movie.img)}" loading="lazy" decoding="async" alt="${esc(movie.title)}" onerror="this.style.opacity=.2"> <p>${esc(movie.title)}</p> <span class="category-badge">${esc(movie.category)} | ${tag}</span> </div>`; }); if (appendMode) grid.insertAdjacentHTML('beforeend', htmlBuffer); else grid.innerHTML = htmlBuffer; paginationControls.style.display = totalPages > 1 ? 'flex' : 'none'; document.getElementById("prevBtn").disabled = page <= 1; document.getElementById("nextBtn").disabled = page >= totalPages; }
