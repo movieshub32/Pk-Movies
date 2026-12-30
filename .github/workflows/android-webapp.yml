@@ -277,6 +277,8 @@ jobs:
           import android.widget.FrameLayout;
           import android.widget.LinearLayout;
           import android.widget.TextView;
+          import android.widget.ProgressBar;
+          import android.content.res.ColorStateList;
           import android.widget.VideoView;
           import android.widget.MediaController;
           import android.content.ContentValues;
@@ -327,6 +329,7 @@ jobs:
               private TextView seekFeedbackBadge;
               private TextView pixelDrainTitleLabel;
               private TextView pixelDrainStatusLabel;
+              private ProgressBar pixelDrainLoadingSpinner;
               private final Handler seekFeedbackHandler = new Handler(Looper.getMainLooper());
               private String activePixelDrainUrl = "";
               private String activePixelDrainTitle = "Now Playing";
@@ -461,6 +464,7 @@ jobs:
                   seekFeedbackBadge = null;
                   pixelDrainTitleLabel = null;
                   pixelDrainStatusLabel = null;
+                  pixelDrainLoadingSpinner = null;
                   if (nativePixelDrainView != null) {
                       nativePixelDrainView.setPlayer(null);
                   }
@@ -620,6 +624,13 @@ jobs:
                       }
                   });
 
+                  pixelDrainLoadingSpinner = new ProgressBar(this);
+                  pixelDrainLoadingSpinner.setIndeterminate(true);
+                  pixelDrainLoadingSpinner.setIndeterminateTintList(ColorStateList.valueOf(Color.rgb(255, 193, 7)));
+                  pixelDrainLoadingSpinner.setVisibility(View.GONE);
+                  FrameLayout.LayoutParams loadingSpinnerLp = new FrameLayout.LayoutParams(dp(48), dp(48), Gravity.CENTER);
+                  nativePixelDrainOverlay.addView(pixelDrainLoadingSpinner, loadingSpinnerLp);
+
                   centerPlayPauseBtn = new ImageButton(this);
                   centerPlayPauseBtn.setImageResource(android.R.drawable.ic_media_pause);
                   centerPlayPauseBtn.setColorFilter(Color.WHITE);
@@ -630,6 +641,7 @@ jobs:
                   centerPlayPauseBtn.setScaleType(ImageButton.ScaleType.CENTER_INSIDE);
                   centerPlayPauseBtn.setPadding(dp(14), dp(14), dp(14), dp(14));
                   FrameLayout.LayoutParams centerLp = new FrameLayout.LayoutParams(dp(64), dp(64), Gravity.CENTER);
+                  centerPlayPauseBtn.setVisibility(View.GONE);
                   nativePixelDrainOverlay.addView(centerPlayPauseBtn, centerLp);
                   centerPlayPauseBtn.setOnClickListener(v -> {
                       if (nativePixelDrainPlayer == null) return;
@@ -722,33 +734,44 @@ jobs:
                       @Override
                       public void onIsPlayingChanged(boolean isPlaying) {
                           syncCenterPlayIcon();
-                          if (centerPlayPauseBtn != null) {
+                          if (centerPlayPauseBtn != null && nativePixelDrainPlayer != null
+                                  && nativePixelDrainPlayer.getPlaybackState() != Player.STATE_BUFFERING) {
                               centerPlayPauseBtn.setVisibility(isPlaying ? View.GONE : View.VISIBLE);
                           }
                       }
 
                       @Override
                       public void onPlaybackStateChanged(int state) {
-                          if (pixelDrainStatusLabel == null) return;
                           if (state == Player.STATE_BUFFERING) {
-                              pixelDrainStatusLabel.setText("Loading video…");
-                              pixelDrainStatusLabel.setVisibility(View.VISIBLE);
-                              pixelDrainStatusLabel.setOnClickListener(null);
+                              if (pixelDrainStatusLabel != null) pixelDrainStatusLabel.setVisibility(View.GONE);
+                              if (pixelDrainStatusLabel != null) pixelDrainStatusLabel.setOnClickListener(null);
+                              if (centerPlayPauseBtn != null) centerPlayPauseBtn.setVisibility(View.GONE);
+                              if (pixelDrainLoadingSpinner != null) pixelDrainLoadingSpinner.setVisibility(View.VISIBLE);
                           } else if (state == Player.STATE_READY || state == Player.STATE_ENDED) {
-                              pixelDrainStatusLabel.setVisibility(View.GONE);
-                              pixelDrainStatusLabel.setOnClickListener(v -> {
-                                  if (nativePixelDrainPlayer != null && !activePixelDrainUrl.isEmpty()) {
-                                      pixelDrainStatusLabel.setText("Trying again…");
-                                      pixelDrainStatusLabel.setVisibility(View.VISIBLE);
-                                      nativePixelDrainPlayer.prepare();
-                                      nativePixelDrainPlayer.play();
-                                  }
-                              });
+                              if (pixelDrainLoadingSpinner != null) pixelDrainLoadingSpinner.setVisibility(View.GONE);
+                              if (pixelDrainStatusLabel != null) {
+                                  pixelDrainStatusLabel.setVisibility(View.GONE);
+                                  pixelDrainStatusLabel.setOnClickListener(v -> {
+                                      if (nativePixelDrainPlayer != null && !activePixelDrainUrl.isEmpty()) {
+                                          pixelDrainStatusLabel.setText("Trying again…");
+                                          pixelDrainStatusLabel.setVisibility(View.VISIBLE);
+                                          nativePixelDrainPlayer.prepare();
+                                          nativePixelDrainPlayer.play();
+                                      }
+                                  });
+                              }
+                              if (centerPlayPauseBtn != null && nativePixelDrainPlayer != null) {
+                                  centerPlayPauseBtn.setVisibility(nativePixelDrainPlayer.isPlaying() ? View.GONE : View.VISIBLE);
+                              }
+                          } else if (pixelDrainLoadingSpinner != null) {
+                              pixelDrainLoadingSpinner.setVisibility(View.GONE);
                           }
                       }
 
                       @Override
                       public void onPlayerError(androidx.media3.common.PlaybackException error) {
+                          if (pixelDrainLoadingSpinner != null) pixelDrainLoadingSpinner.setVisibility(View.GONE);
+                          if (centerPlayPauseBtn != null) centerPlayPauseBtn.setVisibility(View.GONE);
                           if (pixelDrainStatusLabel != null) {
                               pixelDrainStatusLabel.setText("Video could not load. Tap to retry.");
                               pixelDrainStatusLabel.setVisibility(View.VISIBLE);
