@@ -799,7 +799,7 @@ jobs:
                           controlsVisible[0] = !controlsVisible[0];
                           if (controlsVisible[0]) {
                               nativePixelDrainView.showController();
-                              if (centerPlayPauseBtn != null) centerPlayPauseBtn.setVisibility(View.VISIBLE);
+                              if (centerPlayPauseBtn != null && nativePixelDrainPlayer != null && nativePixelDrainPlayer.getPlaybackState() != Player.STATE_BUFFERING) centerPlayPauseBtn.setVisibility(View.VISIBLE);
                               if (volumeBtn != null) volumeBtn.setVisibility(View.VISIBLE);
                               if (fullscreenBtn != null) fullscreenBtn.setVisibility(View.VISIBLE);
                               if (moreBtn != null) moreBtn.setVisibility(View.VISIBLE);
